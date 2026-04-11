@@ -1,0 +1,102 @@
+<view class="page-container">
+  
+  <view class="top-bg"></view>
+
+  <view class="search-header">
+    <view class="search-box">
+      <icon class="search-icon" type="search" size="16" color="#999"></icon>
+      <input class="search-input" placeholder="输入运单号" value="{{searchWaybillNo}}" bindinput="onInputWaybill" />
+      <view class="scan-btn" bindtap="scanCode">
+        <view class="scan-icon-svg"></view>
+      </view>
+    </view>
+    <button class="search-btn" bindtap="onSearch">查询</button>
+  </view>
+
+  <block wx:if="{{nodes.length > 0}}">
+    <view class="metro-card">
+      <scroll-view class="metro-scroll" scroll-x="true" scroll-into-view="node-{{activeNodeId}}" scroll-with-animation="true">
+        <view class="metro-wrapper">
+          <view wx:for="{{nodes}}" wx:key="node_id" id="node-{{item.node_id}}" class="metro-node {{item.status}} {{activeNodeId == item.node_id ? 'active' : ''}}" bindtap="onSelectNode" data-id="{{item.node_id}}">
+            <view class="node-dot">
+              <icon wx:if="{{item.status === 'COMPLETED'}}" type="success_no_circle" size="12" color="#fff"/>
+              <view wx:else class="dot-inner"></view>
+            </view>
+            <view class="node-name">{{item.store_name}}</view>
+            <view wx:if="{{index < nodes.length - 1}}" class="node-line"></view>
+          </view>
+        </view>
+      </scroll-view>
+    </view>
+
+    <view class="detail-card">
+      <view class="card-header">
+        <view class="store-info">
+          <text class="store-title">{{displayNode.store_name}}</text>
+          <text class="status-badge {{displayNode.status}}">
+            {{displayNode.status === 'COMPLETED' ? '已完成' : (displayNode.status === 'CURRENT' ? '当前目标' : '未解锁')}}
+          </text>
+        </view>
+        <view class="nav-btn" bindtap="openMap">
+          <text class="nav-icon">📍</text> 导航
+        </view>
+      </view>
+
+      <view class="order-info-box">
+        <view class="section-title">订单明细</view>
+        <view class="info-list">
+          <view class="info-item"><text class="label">运单编号：</text><text class="value">{{waybill_no}}</text></view>
+          <view class="info-item"><text class="label">联系人员：</text><text class="value">{{displayNode.contact_name}} ({{displayNode.contact_phone}})</text></view>
+          <view class="info-item"><text class="label">详细地址：</text><text class="value">{{displayNode.address}}</text></view>
+          <view class="info-item"><text class="label">配送物品：</text><text class="value highlight">{{displayNode.goods_info}}</text></view>
+        </view>
+      </view>
+
+      <view class="upload-section">
+        <view class="section-title">现场作业</view>
+        
+        <block wx:if="{{displayNode.status === 'COMPLETED'}}">
+          <view class="image-placeholder">
+            <view class="completed-img-tip">✅ 已完成照片留痕</view>
+            <view class="key-text">凭证号: {{displayNode.image_access_key}}</view>
+          </view>
+        </block>
+
+        <block wx:elif="{{displayNode.status === 'CURRENT'}}">
+          
+          <block wx:if="{{displayNode.action_state === 'WAIT_DEPART'}}">
+            <view class="status-illustration">🚗 准备前往下一站</view>
+            <button class="submit-btn btn-blue" bindtap="markDepart">确认已出发</button>
+          </block>
+
+          <block wx:elif="{{displayNode.action_state === 'IN_TRANSIT'}}">
+            <view class="status-illustration">🚚 正在前往途中...</view>
+            <button class="submit-btn btn-orange" bindtap="markArrive">确认已到达</button>
+          </block>
+
+          <block wx:elif="{{displayNode.action_state === 'WAIT_UPLOAD'}}">
+            <view class="image-placeholder" bindtap="onUploadImage">
+              <image wx:if="{{tempImagePath}}" src="{{tempImagePath}}" mode="aspectFill" class="preview-img" />
+              <view wx:else class="upload-trigger">
+                <view class="camera-icon-wrapper"><text class="plus-icon">+</text></view>
+                <text class="upload-hint">拍摄或选取现场照片</text>
+              </view>
+            </view>
+            <button class="submit-btn" disabled="{{!tempImagePath}}" bindtap="submitPhoto">上传留痕并打卡</button>
+          </block>
+        </block>
+
+        <block wx:else>
+          <view class="image-placeholder locked">
+            <text>🔒 需按顺序完成上一站作业</text>
+          </view>
+        </block>
+
+      </view>
+    </view>
+  </block>
+
+  <view class="empty-state" wx:else>
+    <text class="empty-text">请查询或扫码获取配送任务</text>
+  </view>
+</view>
