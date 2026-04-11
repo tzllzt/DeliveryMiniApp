@@ -63,9 +63,20 @@ Page({
     }, 500);
   },
 
-  // 动作 2：点击已到达
+  // 动作 2：点击已到达 -> 对应接口：创建到店留痕 (trace_type: 'arrive')
   markArrive() {
-    wx.showLoading({ title: '状态更新中' });
+    wx.showLoading({ title: '上报到达中' });
+    // 真实环境预留：
+    // wx.request({
+    //   url: 'https://你的域名/api/mini/logistics/traces',
+    //   method: 'POST',
+    //   data: {
+    //     waybill_no: this.data.waybill_no,
+    //     trace_type: 'arrive',
+    //     trace_source: 'mini'
+    //   },
+    //   success: (res) => { ... }
+    // });
     setTimeout(() => {
       wx.hideLoading();
       this.updateCurrentActionState('WAIT_UPLOAD');
@@ -90,14 +101,19 @@ Page({
     });
   },
 
-  // 动作 3：上传留痕并打卡完成
+  // 动作 3：上传留痕并打卡完成 -> 对应规范：调用图片服务 + 创建证据 (evidence_type: 'image') + 挂接证据
   submitPhoto() {
     if (!this.data.tempImagePath) return wx.showToast({ title: '请先拍摄照片', icon: 'error' });
-    wx.showLoading({ title: '凭证上传中...' });
+    wx.showLoading({ title: '上传并核销中...' });
+
+    // 真实流转模拟（参考统一命名状态机与接口清单）：
+    // 1. 上传图片 (POST /api/images/upload) -> 拿到 image_access_key
+    // 2. 建立签收留痕事件 (POST /api/mini/logistics/traces) -> trace_type: 'sign', trace_source: 'mini' -> 拿到 trace_id
+    // 3. 创建与挂载证据对象 (POST /api/mini/logistics/evidences) -> evidence_type: 'image', trace_id: trace_id, image_access_key: key
 
     setTimeout(() => {
       wx.hideLoading();
-      wx.showToast({ title: '留痕上传成功', icon: 'success' });
+      wx.showToast({ title: '打卡并留痕成功', icon: 'success' });
       this.mockUnlockNextNode();
     }, 1200);
   },
