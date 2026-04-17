@@ -6,6 +6,7 @@
     <view class="search-box">
       <icon class="search-icon" type="search" size="16" color="#999"></icon>
       <input class="search-input" placeholder="输入运单号" value="{{searchWaybillNo}}" bindinput="onInputWaybill" />
+      <icon type="clear" size="18" color="#ccc" class="clear-input-icon" wx:if="{{searchWaybillNo}}" bindtap="clearInput"></icon>
       <view class="scan-btn" bindtap="scanCode">
         <view class="scan-icon-svg"></view>
       </view>
@@ -14,13 +15,21 @@
   </view>
 
   <block wx:if="{{nodes.length > 0}}">
+    <view class="top-action-bar">
+      <view class="return-home-btn" bindtap="resetToEmpty">
+        <text class="return-icon">‹</text> 返回首页
+      </view>
+      <view class="refresh-btn" bindtap="refreshData">
+        🔄 刷新
+      </view>
+    </view>
     <view class="metro-card">
       <scroll-view class="metro-scroll" scroll-x="true" scroll-into-view="node-{{activeNodeId}}" scroll-with-animation="true">
         <view class="metro-wrapper">
           <view wx:for="{{nodes}}" wx:key="node_id" id="node-{{item.node_id}}" class="metro-node {{item.status}} {{activeNodeId == item.node_id ? 'active' : ''}}" bindtap="onSelectNode" data-id="{{item.node_id}}">
             <view class="node-dot">
-              <icon wx:if="{{item.status === 'COMPLETED'}}" type="success_no_circle" size="12" color="#fff"/>
-              <view wx:else class="dot-inner"></view>
+              <icon wx:if="{{item.status === 'COMPLETED'}}" type="success_no_circle" size="14" color="#fff"/>
+              <text wx:else class="node-seq">{{index + 1}}</text>
             </view>
             <view class="node-name">{{item.store_name}}</view>
             <view wx:if="{{index < nodes.length - 1}}" class="node-line"></view>
@@ -29,13 +38,32 @@
       </scroll-view>
     </view>
 
+    <!-- 路线缩略地图 -->
+    <view class="route-map-card" wx:if="{{mapMarkers.length > 0}}">
+      <view class="route-map-header" bindtap="toggleRouteMap">
+        <text class="route-map-title">🗺️ 配送路线总览</text>
+        <text class="route-map-toggle">{{showRouteMap ? '收起' : '展开'}}</text>
+      </view>
+      <map
+        wx:if="{{showRouteMap}}"
+        class="route-map"
+        latitude="{{mapCenterLat}}"
+        longitude="{{mapCenterLng}}"
+        markers="{{mapMarkers}}"
+        polyline="{{mapPolyline}}"
+        scale="11"
+        show-location="{{true}}"
+        enable-scroll="{{true}}"
+        enable-zoom="{{true}}"
+        bindmarkertap="onMapMarkerTap"
+      />
+    </view>
+
     <view class="detail-card">
       <view class="card-header">
         <view class="store-info">
           <text class="store-title">{{displayNode.store_name}}</text>
-          <text class="status-badge {{displayNode.status}}">
-            {{displayNode.status === 'COMPLETED' ? '已完成' : (displayNode.status === 'CURRENT' ? '当前目标' : '未解锁')}}
-          </text>
+          <view class="status-badge {{displayNode.status}}">{{displayNode.status === 'COMPLETED' ? '已完成' : (displayNode.status === 'CURRENT' ? '当前目标' : '未解锁')}}</view>
         </view>
         <view class="nav-btn" bindtap="openMap">
           <text class="nav-icon">📍</text> 导航
@@ -46,43 +74,76 @@
         <view class="section-title">订单明细</view>
         <view class="info-list">
           <view class="info-item"><text class="label">运单编号：</text><text class="value">{{waybill_no}}</text></view>
-          <view class="info-item"><text class="label">联系人员：</text><text class="value">{{displayNode.contact_name}} ({{displayNode.contact_phone}})</text></view>
-          <view class="info-item"><text class="label">详细地址：</text><text class="value">{{displayNode.address}}</text></view>
+          <view class="info-item"><text class="label">联系人员：</text><text class="value">{{(displayNode.contact_name && displayNode.contact_name !== 'false') ? displayNode.contact_name : '👤 暂无'}} {{(displayNode.contact_phone && displayNode.contact_phone !== 'false') ? '('+displayNode.contact_phone+')' : ''}}</text></view>
+          <view class="info-item"><text class="label">详细地址：</text><text class="value">{{(displayNode.address && displayNode.address !== 'false') ? displayNode.address : '📍 暂无详细地址'}}</text></view>
           <view class="info-item"><text class="label">配送物品：</text><text class="value highlight">{{displayNode.goods_info}}</text></view>
+        </view>
+        <view class="info-actions">
+          <view class="info-action-btn contact-btn" bindtap="showContacts">📞 联系方式</view>
+          <view class="info-action-btn guide-btn" wx:if="{{displayNode.guide_url}}" bindtap="openGuide">📋 门店指引</view>
         </view>
       </view>
 
       <view class="upload-section">
-        <view class="section-title">现场作业</view>
+        <view class="section-title">本站打卡</view>
         
-        <block wx:if="{{displayNode.status === 'COMPLETED'}}">
-          <view class="image-placeholder">
-            <view class="completed-img-tip">✅ 已完成照片留痕</view>
-            <view class="key-text">凭证号: {{displayNode.image_access_key}}</view>
+        <!-- 全程终结锁：一旦判定全流程送达，彻底锁定 UI -->
+        <block wx:if="{{isAllDone || displayNode.status === 'COMPLETED'}}">
+          <scroll-view class="sign-photos-scroll" scroll-x="true" wx:if="{{displayNode.displayImages && displayNode.displayImages.length > 0}}">
+            <view class="sign-photos-wrapper">
+              <view class="sign-photo-item" wx:for="{{displayNode.displayImages}}" wx:key="*this">
+                <image src="{{item}}" mode="aspectFill" class="sign-photo-img" bindtap="previewCompletedImage" data-idx="{{index}}" />
+              </view>
+            </view>
+          </scroll-view>
+          <view wx:else class="image-placeholder completed-block">
+            <view class="completed-overlay">
+              <view class="completed-img-tip">✅ 本站已完成签收</view>
+              <view class="photo-time-stamp">本地缓存已失效，可重新查询后查看</view>
+            </view>
           </view>
+          <view class="completed-meta">
+            <text class="completed-img-tip">✅ 本站已完成签收 · 共 {{displayNode.displayImages.length || 0}} 张</text>
+            <text class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">📸 {{displayNode.photoTime}}</text>
+            <text class="key-text" wx:if="{{displayNode.image_access_key}}">凭证号: {{displayNode.image_access_key}}</text>
+          </view>
+          <button class="reupload-btn" bindtap="onReuploadPhoto" disabled="{{isSubmitting}}">📷 重新上传签收照片</button>
         </block>
 
         <block wx:elif="{{displayNode.status === 'CURRENT'}}">
           
           <block wx:if="{{displayNode.action_state === 'WAIT_DEPART'}}">
             <view class="status-illustration">🚗 准备前往下一站</view>
-            <button class="submit-btn btn-blue" bindtap="markDepart">确认已出发</button>
+            <button class="submit-btn" bindtap="markDepart">确认已出发</button>
+            <view class="time-info" wx:if="{{displayNode.departTime}}">🕐 出发时间：{{displayNode.departTime}}</view>
           </block>
 
           <block wx:elif="{{displayNode.action_state === 'IN_TRANSIT'}}">
             <view class="status-illustration">🚚 正在前往途中...</view>
-            <button class="submit-btn btn-orange" bindtap="markArrive">确认已到达</button>
+            <view class="time-info" wx:if="{{displayNode.departTime}}">🕐 出发时间：{{displayNode.departTime}}</view>
+            <button class="submit-btn" bindtap="markArrive">确认已到达</button>
           </block>
 
           <block wx:elif="{{displayNode.action_state === 'WAIT_UPLOAD'}}">
-            <view class="image-placeholder" bindtap="onUploadImage">
-              <image wx:if="{{tempImagePath}}" src="{{tempImagePath}}" mode="aspectFill" class="preview-img" />
-              <view wx:else class="upload-trigger">
+            <scroll-view class="sign-photos-scroll" scroll-x="true" wx:if="{{tempImages.length > 0}}">
+              <view class="sign-photos-wrapper">
+                <view class="sign-photo-item" wx:for="{{tempImages}}" wx:key="path">
+                  <image src="{{item.path}}" mode="aspectFill" class="sign-photo-img" bindtap="previewTempImages" data-idx="{{index}}" />
+                  <view class="sign-photo-delete" catchtap="onDeleteTempImage" data-idx="{{index}}">✕</view>
+                </view>
+                <view class="sign-photo-item sign-photo-add" wx:if="{{tempImages.length < MAX_PHOTOS}}" bindtap="onUploadImage">
+                  <text class="add-plus">+</text>
+                  <text class="add-count">{{tempImages.length}}/{{MAX_PHOTOS}}</text>
+                </view>
+              </view>
+            </scroll-view>
+            <view wx:else class="image-placeholder" bindtap="onUploadImage">
+              <view class="upload-trigger">
                 <view class="camera-icon-wrapper"><text class="plus-icon">+</text></view>
-                <text class="upload-hint">拍摄或选取现场照片</text>
+                <text class="upload-hint">拍摄或选取现场照片（最多 {{MAX_PHOTOS}} 张）</text>
               </view>
             </view>
-            <button class="submit-btn" disabled="{{!tempImagePath}}" bindtap="submitPhoto">上传留痕并打卡</button>
+            <button class="submit-btn" disabled="{{tempImages.length === 0}}" bindtap="submitPhoto">上传留痕并打卡（{{tempImages.length}} 张）</button>
           </block>
         </block>
 
@@ -93,10 +154,113 @@
         </block>
 
       </view>
+
+      <!-- 【D5 新增】回仓交接独立卡片：仅在所有配送站完成后显示 -->
+      <view class="handover-card" wx:if="{{isAllDone}}">
+        <view class="handover-header">
+          <text class="handover-icon">🏠</text>
+          <text class="handover-title">回仓交接环节</text>
+        </view>
+
+        <!-- 阶段 1：待确认到达 -->
+        <block wx:if="{{returnStage === 'pending'}}">
+          <view class="status-illustration">请确认车辆已安全返回物流园仓库</view>
+          <button class="submit-btn" bindtap="onConfirmReturn">📍 确认到达仓库并获取定位</button>
+        </block>
+
+        <!-- 阶段 2：已定位，待拍照 -->
+        <block wx:elif="{{returnStage === 'gps_done'}}">
+          <view class="handover-step-box">
+            <view class="handover-info-row">
+              <text class="label">到达时间</text>
+              <text class="value">{{returnTime}}</text>
+            </view>
+            <view class="handover-info-row">
+              <text class="label">回仓坐标</text>
+              <view class="gps-lines">
+                <text class="handover-gps">{{returnGpsLng}}</text>
+                <text class="handover-gps">{{returnGpsLat}}</text>
+              </view>
+            </view>
+          </view>
+          <button class="submit-btn btn-blue" bindtap="onTakeReturnPhoto">📸 拍摄车位交接照片</button>
+        </block>
+
+        <!-- 阶段 3：已拍照，待提交 -->
+        <block wx:elif="{{returnStage === 'photo_ready'}}">
+          <view class="photo-preview-box">
+            <image src="{{returnPhotoPath}}" mode="aspectFill" bindtap="previewReturnPhotoLocal" />
+            <view class="retake-btn" bindtap="onTakeReturnPhoto">重拍</view>
+          </view>
+          <button class="submit-btn btn-orange" bindtap="onSubmitReturnPhoto">确认交接 · 完成回仓</button>
+        </block>
+
+        <!-- 阶段 4：已交接完成 -->
+        <block wx:elif="{{returnStage === 'completed'}}">
+          <view class="handover-step-box">
+            <view class="handover-info-row">
+              <text class="label">交接时间</text>
+              <text class="value">{{returnPhotoTime}}</text>
+            </view>
+            <view class="photo-preview-box" bindtap="previewReturnPhotoServer">
+              <image src="{{returnPhotoPath || returnPhotoPreview}}" mode="aspectFill" />
+            </view>
+          </view>
+          <view class="completed-badge-big">
+            <text class="success-icon-big">✅</text>
+            <text class="success-text-big">本次配送已安全回仓</text>
+          </view>
+        </block>
+      </view>
+
     </view>
   </block>
 
   <view class="empty-state" wx:else>
     <text class="empty-text">请查询或扫码获取配送任务</text>
+
+    <!-- 本地历史查询记录版块 -->
+    <view class="history-section" wx:if="{{historyList.length > 0}}">
+      <view class="history-header">
+        <text class="history-title">历史查询记录</text>
+        <view class="history-clear" bindtap="onClearHistory">
+           <icon type="clear" size="14" color="#ccc" style="margin-right: 6rpx;" /> 清空
+        </view>
+      </view>
+      <view class="history-tags">
+        <view class="history-tag" wx:for="{{historyList}}" wx:key="*this" bindtap="onSelectHistory" data-waybill="{{item}}">{{item}}</view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 导航 POI 选择底部弹窗 -->
+  <view class="nav-sheet-mask" wx:if="{{showNavSheet}}" bindtap="closeNavSheet"></view>
+  <view class="nav-sheet {{showNavSheet ? 'nav-sheet-show' : ''}}">
+    <view class="nav-sheet-header">
+      <text class="nav-sheet-title">选择导航目的地</text>
+      <text class="nav-sheet-close" bindtap="closeNavSheet">✕</text>
+    </view>
+
+    <view class="nav-sheet-loading" wx:if="{{navLoading}}">
+      <text>正在搜索附近门店...</text>
+    </view>
+
+    <view class="nav-sheet-list" wx:elif="{{navResults.length > 0}}">
+      <view class="nav-poi-item" wx:for="{{navResults}}" wx:key="index" bindtap="onSelectNavResult" data-idx="{{index}}">
+        <view class="nav-poi-main">
+          <text class="nav-poi-title">{{item.title}}</text>
+          <text class="nav-poi-distance" wx:if="{{item.distanceText}}">{{item.distanceText}}</text>
+        </view>
+        <text class="nav-poi-address">{{item.address}}</text>
+      </view>
+    </view>
+
+    <view class="nav-sheet-empty" wx:else>
+      <text>附近未搜索到匹配门店，可使用原始坐标导航</text>
+    </view>
+
+    <view class="nav-sheet-footer">
+      <view class="nav-fallback-btn" bindtap="useOriginalNav">使用原始坐标导航</view>
+    </view>
   </view>
 </view>

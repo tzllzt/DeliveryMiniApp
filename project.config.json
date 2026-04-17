@@ -6,6 +6,7 @@
     "include": []
   },
   "setting": {
+    "urlCheck": false,
     "coverView": true,
     "es6": true,
     "postcss": true,
@@ -36,6 +37,6 @@
     "tabIndent": "auto",
     "tabSize": 2
   },
-  "appid": "wx6342164b00f347c4",
+  "appid": "wxb58cb77cb9a926c5",
   "simulatorPluginLibVersion": {}
 }
