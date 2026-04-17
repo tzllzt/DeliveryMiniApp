@@ -1,0 +1,35 @@
+<view class="role-page">
+  <view class="role-bg"></view>
+  
+  <view class="role-content">
+    <view class="brand-area">
+      <view class="brand-icon">🚛</view>
+      <text class="brand-title">物流留痕系统</text>
+      <text class="brand-sub">请选择您的角色</text>
+    </view>
+
+    <view class="role-cards">
+      <view class="role-card driver-card" bindtap="goDriver">
+        <view class="card-emoji">🚚</view>
+        <view class="card-info">
+          <text class="card-title">我是司机</text>
+          <text class="card-desc">扫码查看路线，逐站送达打卡</text>
+        </view>
+        <view class="card-arrow">›</view>
+      </view>
+
+      <view class="role-card warehouse-card" bindtap="goWarehouse">
+        <view class="card-emoji">📦</view>
+        <view class="card-info">
+          <text class="card-title">我是仓库装车员</text>
+          <text class="card-desc">扫码获取任务，装车拍照发车</text>
+        </view>
+        <view class="card-arrow">›</view>
+      </view>
+    </view>
+
+    <view class="role-footer">
+      <text class="footer-text">Powered by 天枢物流 · Odoo19</text>
+    </view>
+  </view>
+</view>

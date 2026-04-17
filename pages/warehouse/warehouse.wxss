@@ -1,0 +1,105 @@
+/* pages/warehouse/warehouse.wxss */
+page { background-color: #f5f6f8; font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; }
+.page-container { display: flex; flex-direction: column; min-height: 100vh; position: relative; }
+
+/* 仓库端蓝色主题背景 */
+.top-bg { position: absolute; top: 0; left: 0; right: 0; height: 380rpx; border-bottom-left-radius: 40rpx; border-bottom-right-radius: 40rpx; z-index: 0; box-shadow: 0 4rpx 30rpx rgba(25, 137, 250, 0.3); }
+.warehouse-bg { background: linear-gradient(135deg, #1989fa 0%, #1472de 100%); }
+
+/* 搜索区域（复用司机端结构） */
+.search-header { position: relative; z-index: 1; display: flex; align-items: center; padding: 30rpx; }
+.search-box { flex: 1; display: flex; align-items: center; background-color: rgba(255,255,255,0.95); border-radius: 40rpx; padding: 0 30rpx; height: 76rpx; box-shadow: 0 4rpx 16rpx rgba(0,0,0,0.1); }
+.search-icon { margin-right: 16rpx; }
+.search-input { flex: 1; font-size: 28rpx; color: #333; }
+.clear-input-icon { padding: 10rpx; display: flex; align-items: center; justify-content: center; z-index: 10; margin-right: 10rpx; }
+.scan-btn { padding: 10rpx 0 10rpx 20rpx; border-left: 2rpx solid #eee; margin-left: 10rpx; display: flex; align-items: center; }
+.scan-icon-svg { width: 36rpx; height: 36rpx; background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M4 7V4H7M17 4H20V7M4 17V20H7M17 20H20V17' stroke='%231989fa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M4 12H20' stroke='%231989fa' stroke-width='2' stroke-linecap='round' stroke-dasharray='3 3'/%3E%3C/svg%3E"); background-size: cover; }
+.wh-search-btn { margin-left: 20rpx; width: 160rpx !important; background: rgba(255,255,255,0.2); color: white; border: 2rpx solid rgba(255,255,255,0.5); border-radius: 40rpx; font-size: 28rpx; padding: 0; line-height: 72rpx; font-weight: 500; backdrop-filter: blur(10px); }
+
+.top-action-bar { display: flex; justify-content: space-between; align-items: center; margin: 10rpx 30rpx; position: relative; z-index: 1; }
+.return-home-btn { font-size: 26rpx; color: #ffffff; display: inline-flex; align-items: center; font-weight: 500; background: rgba(0,0,0,0.15); padding: 8rpx 24rpx; border-radius: 30rpx; }
+.return-icon { font-size: 32rpx; margin-right: 6rpx; margin-top: -6rpx; }
+.refresh-btn { font-size: 26rpx; color: #ffffff; display: inline-flex; align-items: center; font-weight: 500; background: rgba(0,0,0,0.15); padding: 8rpx 24rpx; border-radius: 30rpx; }
+.refresh-btn:active { background: rgba(0,0,0,0.25); }
+
+/* 任务概览卡片 */
+.task-summary-card { position: relative; z-index: 1; background: #ffffff; margin: 0 30rpx 24rpx; border-radius: 20rpx; padding: 28rpx 32rpx; box-shadow: 0 4rpx 20rpx rgba(0,0,0,0.04); }
+.summary-row { display: flex; justify-content: space-between; align-items: center; padding: 8rpx 0; }
+.summary-label { font-size: 26rpx; color: #969799; }
+.summary-value { font-size: 26rpx; color: #323233; font-weight: 600; }
+.summary-value.highlight { color: #1989fa; }
+
+/* 站点列表 */
+.stop-list { position: relative; z-index: 1; margin: 0 30rpx; display: flex; flex-direction: column; gap: 16rpx; margin-bottom: 24rpx; }
+.stop-item { display: flex; align-items: center; background: #ffffff; border-radius: 16rpx; padding: 24rpx 28rpx; box-shadow: 0 2rpx 12rpx rgba(0,0,0,0.03); transition: all 0.2s; border-left: 6rpx solid transparent; }
+.stop-item.active { border-left-color: #1989fa; background: #f0f7ff; }
+.stop-item.COMPLETED { opacity: 0.7; }
+.stop-item.COMPLETED .stop-seq-badge { background: #07c160; color: #fff; }
+
+.stop-seq-badge { width: 52rpx; height: 52rpx; border-radius: 50%; background: #ebedf0; display: flex; align-items: center; justify-content: center; font-size: 24rpx; font-weight: 700; color: #969799; margin-right: 24rpx; flex-shrink: 0; }
+.stop-item.CURRENT .stop-seq-badge { background: #1989fa; color: #fff; }
+
+.stop-info { flex: 1; }
+.stop-name { font-size: 28rpx; font-weight: 600; color: #323233; display: block; margin-bottom: 4rpx; }
+.stop-goods { font-size: 22rpx; color: #969799; word-break: break-all; overflow-wrap: break-word; white-space: normal; }
+.action-subtitle { word-break: break-all; overflow-wrap: break-word; }
+
+.stop-status-tag { font-size: 22rpx; padding: 6rpx 16rpx; border-radius: 20rpx; flex-shrink: 0; }
+.stop-item.COMPLETED .stop-status-tag { background: #e8f7f0; color: #07c160; }
+.stop-item.CURRENT .stop-status-tag { background: #e6f1fc; color: #1989fa; }
+.stop-item.PENDING .stop-status-tag { background: #f2f3f5; color: #c8c9cc; }
+
+/* 操作卡片 */
+.action-card { position: relative; z-index: 1; margin: 0 30rpx 30rpx; background: #ffffff; border-radius: 20rpx; padding: 36rpx; box-shadow: 0 4rpx 20rpx rgba(0,0,0,0.04); }
+.action-title { font-size: 32rpx; font-weight: 700; color: #323233; margin-bottom: 8rpx; }
+.action-subtitle { font-size: 24rpx; color: #969799; margin-bottom: 28rpx; }
+
+/* 站点拍照区 */
+.photo-area { margin-bottom: 28rpx; }
+.stop-photo { width: 100%; height: 360rpx; border-radius: 16rpx; }
+.photo-time-stamp { text-align: center; font-size: 24rpx; color: #1989fa; margin-top: 12rpx; font-weight: 600; background: #e6f1fc; padding: 8rpx 0; border-radius: 8rpx; }
+.retake-link { text-align: center; font-size: 24rpx; color: #969799; margin-top: 12rpx; text-decoration: underline; }
+
+.photo-trigger { width: 100%; height: 240rpx; background: #f7f8fa; border: 2rpx dashed #dcdee0; border-radius: 16rpx; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.photo-plus { font-size: 56rpx; color: #1989fa; font-weight: 300; margin-bottom: 8rpx; }
+.photo-hint { font-size: 24rpx; color: #969799; }
+
+.confirm-btn { width: 100% !important; background: linear-gradient(90deg, #1989fa, #40a9ff); color: #fff; border-radius: 16rpx; font-size: 32rpx; font-weight: 700; padding: 24rpx 0; border: none; box-shadow: 0 8rpx 20rpx rgba(25,137,250,0.2); }
+.confirm-btn[disabled] { background: #a0c4f0 !important; box-shadow: none; color: #fff !important; }
+.reupload-btn { margin-top: 20rpx; background: #fff !important; color: #ff6a00 !important; border: 2rpx solid #ff6a00 !important; box-shadow: none !important; font-size: 28rpx !important; font-weight: 500 !important; }
+
+/* 车厢照片滚动区 */
+.truck-photos-scroll { width: 100%; white-space: nowrap; margin-bottom: 28rpx; }
+.truck-photos-wrapper { display: inline-flex; gap: 16rpx; padding: 4rpx; }
+.truck-photo-item { display: inline-flex; flex-direction: column; align-items: center; position: relative; width: 240rpx; flex-shrink: 0; }
+.truck-photo-img { width: 240rpx; height: 240rpx; border-radius: 12rpx; }
+.truck-photo-time { font-size: 20rpx; color: #1989fa; margin-top: 8rpx; text-align: center; background: #e6f1fc; padding: 4rpx 12rpx; border-radius: 6rpx; }
+.truck-photo-delete { position: absolute; top: -8rpx; right: -8rpx; width: 40rpx; height: 40rpx; background: rgba(0,0,0,0.5); color: #fff; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 22rpx; }
+.truck-photo-uploaded { position: absolute; bottom: 42rpx; left: 0; right: 0; text-align: center; font-size: 20rpx; color: #fff; background: rgba(7,193,96,0.8); padding: 4rpx 0; }
+
+.add-photo { width: 240rpx; height: 240rpx; background: #f7f8fa; border: 2rpx dashed #dcdee0; border-radius: 12rpx; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; }
+.add-photo-plus { font-size: 48rpx; color: #1989fa; font-weight: 300; }
+.add-photo-text { font-size: 22rpx; color: #969799; margin-top: 4rpx; }
+
+/* 出发按钮 */
+.depart-btn { background: linear-gradient(90deg, #ff976a, #ff6a3c) !important; box-shadow: 0 8rpx 20rpx rgba(255,106,60,0.25) !important; }
+.depart-card { border-top: 6rpx solid #ff976a; }
+
+/* 已出发状态 */
+.departed-card { text-align: center; border-top: 6rpx solid #07c160; }
+.departed-icon { font-size: 80rpx; margin-bottom: 16rpx; }
+.departed-title { font-size: 36rpx; font-weight: 700; color: #07c160; margin-bottom: 20rpx; }
+.departed-info { background: #f8f9fb; border-radius: 12rpx; padding: 20rpx 28rpx; margin-bottom: 16rpx; text-align: left; }
+.departed-row { font-size: 26rpx; color: #323233; line-height: 2; }
+.departed-hint { font-size: 24rpx; color: #969799; }
+
+/* 空状态 */
+.empty-state { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-top: 160rpx; }
+.empty-text { color: rgba(255,255,255,0.8); font-size: 28rpx; text-align: center; background: rgba(0,0,0,0.1); padding: 16rpx 40rpx; border-radius: 40rpx; }
+
+/* 历史记录 */
+.history-section { width: 85%; margin-top: 60rpx; background: rgba(255,255,255,0.95); border-radius: 20rpx; padding: 30rpx; box-shadow: 0 4rpx 20rpx rgba(0,0,0,0.05); }
+.history-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24rpx; }
+.history-title { font-size: 28rpx; color: #323233; font-weight: bold; }
+.history-tags { display: flex; flex-wrap: wrap; gap: 20rpx; }
+.history-tag { background: #f2f3f5; color: #666; font-size: 24rpx; padding: 12rpx 24rpx; border-radius: 30rpx; }

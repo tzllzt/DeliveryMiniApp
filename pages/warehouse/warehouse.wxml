@@ -1,0 +1,182 @@
+<view class="page-container">
+  <view class="top-bg warehouse-bg"></view>
+
+  <!-- 搜索栏 -->
+  <view class="search-header">
+    <view class="search-box">
+      <icon class="search-icon" type="search" size="16" color="#999"></icon>
+      <input class="search-input" placeholder="扫码或输入运单号" value="{{searchWaybillNo}}" bindinput="onInputWaybill" />
+      <icon type="clear" size="18" color="#ccc" class="clear-input-icon" wx:if="{{searchWaybillNo}}" bindtap="clearInput"></icon>
+      <view class="scan-btn" bindtap="scanCode">
+        <view class="scan-icon-svg"></view>
+      </view>
+    </view>
+    <button class="search-btn wh-search-btn" bindtap="onSearch">获取任务</button>
+  </view>
+
+  <!-- 有任务时 -->
+  <block wx:if="{{nodes.length > 0}}">
+    <view class="top-action-bar">
+      <view class="return-home-btn" bindtap="resetToEmpty">
+        <text class="return-icon">‹</text> 返回首页
+      </view>
+      <view class="refresh-btn" bindtap="refreshData">
+        🔄 刷新
+      </view>
+    </view>
+
+    <!-- 任务概览 -->
+    <view class="task-summary-card">
+      <view class="summary-row">
+        <text class="summary-label">运单号</text>
+        <text class="summary-value">{{waybill_no}}</text>
+      </view>
+      <view class="summary-row">
+        <text class="summary-label">装车进度</text>
+        <text class="summary-value highlight">{{nodes.length}}站 · 按倒序装货</text>
+      </view>
+    </view>
+
+    <!-- 倒序站点列表 -->
+    <view class="stop-list">
+      <view
+        wx:for="{{nodes}}" wx:key="node_id"
+        class="stop-item {{item.status}} {{activeNodeId === item.node_id ? 'active' : ''}}"
+        bindtap="onSelectNode" data-id="{{item.node_id}}"
+      >
+        <view class="stop-seq-badge">
+          <text wx:if="{{item.status === 'COMPLETED'}}">✓</text>
+          <text wx:else>{{item.display_seq}}</text>
+        </view>
+        <view class="stop-info">
+          <text class="stop-name">{{item.store_name}}</text>
+          <text class="stop-goods">{{(item.goods_info && item.goods_info !== 'false') ? item.goods_info : '📦 货物信息待核实'}}</text>
+        </view>
+        <view class="stop-status-tag">
+          <text wx:if="{{item.status === 'COMPLETED'}}">已装货</text>
+          <text wx:elif="{{item.status === 'CURRENT'}}">待装货</text>
+          <text wx:else>等待中</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 当前站点装货操作区（仅未全部完成时显示） -->
+    <view class="action-card" wx:if="{{!allStopsConfirmed && displayNode.status === 'CURRENT'}}">
+      <view class="action-title">📦 装货确认：{{displayNode.store_name}}</view>
+      <view class="action-subtitle">货物：{{displayNode.goods_info}}</view>
+
+      <!-- 多张拍照区 -->
+      <view class="photo-area">
+        <scroll-view class="truck-photos-scroll" scroll-x="true" wx:if="{{tempStopPhotos.length > 0}}">
+          <view class="truck-photos-wrapper">
+            <view class="truck-photo-item" wx:for="{{tempStopPhotos}}" wx:key="path">
+              <image src="{{item.path}}" mode="aspectFill" class="truck-photo-img" bindtap="previewTempStopPhotos" data-idx="{{index}}" />
+              <view class="truck-photo-delete" catchtap="onDeleteStopPhoto" data-idx="{{index}}">✕</view>
+            </view>
+            <view class="truck-photo-item add-photo" wx:if="{{tempStopPhotos.length < MAX_PHOTOS}}" bindtap="onTakeStopPhoto">
+              <text class="add-photo-plus">+</text>
+              <text class="add-photo-text">{{tempStopPhotos.length}}/{{MAX_PHOTOS}}</text>
+            </view>
+          </view>
+        </scroll-view>
+        <view wx:else class="photo-trigger" bindtap="onTakeStopPhoto">
+          <text class="photo-plus">+</text>
+          <text class="photo-hint">拍摄当前站点货物（最多 {{MAX_PHOTOS}} 张）</text>
+        </view>
+      </view>
+
+      <button class="confirm-btn" disabled="{{tempStopPhotos.length === 0 || isSubmitting}}" bindtap="confirmStopLoaded">
+        确认装货完成（{{tempStopPhotos.length}} 张）
+      </button>
+    </view>
+
+    <!-- 已完成站点回看卡（任何时候点击已完成站点都能看到） -->
+    <view class="action-card" wx:if="{{displayNode.status === 'COMPLETED'}}">
+      <view class="action-title">✅ 已装货：{{displayNode.store_name}}</view>
+      <view class="action-subtitle">货物：{{displayNode.goods_info}}</view>
+      <view class="photo-area">
+        <block wx:if="{{displayNode.displayImages && displayNode.displayImages.length > 0}}">
+          <scroll-view class="truck-photos-scroll" scroll-x="true">
+            <view class="truck-photos-wrapper">
+              <view class="truck-photo-item" wx:for="{{displayNode.displayImages}}" wx:key="*this">
+                <image src="{{item}}" mode="aspectFill" class="truck-photo-img" bindtap="onPreviewCompletedPhoto" data-idx="{{index}}" />
+              </view>
+            </view>
+          </scroll-view>
+          <view class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">📸 {{displayNode.photoTime}} · 共 {{displayNode.displayImages.length}} 张</view>
+        </block>
+        <block wx:elif="{{displayNode.photo}}">
+          <image src="{{displayNode.photo}}" mode="aspectFill" class="stop-photo" bindtap="onPreviewStopPhoto" />
+          <view class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">📸 {{displayNode.photoTime}}</view>
+        </block>
+        <view wx:else class="photo-trigger locked">
+          <text class="photo-hint">暂无照片数据</text>
+        </view>
+      </view>
+      <button class="confirm-btn reupload-btn" bindtap="onReuploadStopPhoto" disabled="{{isSubmitting}}">📷 重新上传装货照片</button>
+    </view>
+
+    <!-- 所有站点装完后：车厢照片 + 出发 -->
+    <block wx:if="{{allStopsConfirmed && !isDeparted}}">
+      <view class="action-card depart-card">
+        <view class="action-title">🚛 车厢全貌拍照</view>
+        <view class="action-subtitle">装车完毕，请拍摄车厢整体照片（最多{{MAX_PHOTOS}}张）</view>
+
+        <!-- 照片网格 + swiper -->
+        <scroll-view class="truck-photos-scroll" scroll-x="true" wx:if="{{truckPhotos.length > 0}}">
+          <view class="truck-photos-wrapper">
+            <view class="truck-photo-item" wx:for="{{truckPhotos}}" wx:key="index">
+              <image src="{{item.path}}" mode="aspectFill" class="truck-photo-img" bindtap="onPreviewTruckPhoto" data-idx="{{index}}" />
+              <view class="truck-photo-time">{{item.time}}</view>
+              <view class="truck-photo-delete" bindtap="onDeleteTruckPhoto" data-idx="{{index}}">✕</view>
+              <view class="truck-photo-uploaded" wx:if="{{item.uploaded}}">✓ 已上传</view>
+            </view>
+
+            <!-- 添加更多按钮 -->
+            <view class="truck-photo-item add-photo" wx:if="{{truckPhotos.length < MAX_PHOTOS}}" bindtap="onAddTruckPhoto">
+              <text class="add-photo-plus">+</text>
+              <text class="add-photo-text">{{truckPhotos.length}}/{{MAX_PHOTOS}}</text>
+            </view>
+          </view>
+        </scroll-view>
+
+        <!-- 首次添加 -->
+        <view class="photo-trigger" wx:if="{{truckPhotos.length === 0}}" bindtap="onAddTruckPhoto">
+          <text class="photo-plus">+</text>
+          <text class="photo-hint">拍摄车厢整体照片</text>
+        </view>
+
+        <button class="confirm-btn depart-btn" disabled="{{truckPhotos.length === 0 || isSubmitting}}" bindtap="confirmDepart">
+          🚀 确认已出发
+        </button>
+      </view>
+    </block>
+
+    <!-- 已出发 -->
+    <block wx:if="{{isDeparted}}">
+      <view class="action-card departed-card">
+        <view class="departed-icon">✅</view>
+        <view class="departed-title">车辆已出发</view>
+        <view class="departed-info" wx:if="{{departInfo}}">
+          <view class="departed-row">🕐 出发时间：{{departInfo.time}}</view>
+          <view class="departed-row">📍 出发地点：{{departInfo.location}}</view>
+        </view>
+        <view class="departed-hint">司机端已同步，等待司机接车配送</view>
+      </view>
+    </block>
+  </block>
+
+  <!-- 空状态 -->
+  <view class="empty-state" wx:else>
+    <text class="empty-text">📦 扫码或输入运单号获取装车任务</text>
+
+    <view class="history-section" wx:if="{{historyList.length > 0}}">
+      <view class="history-header">
+        <text class="history-title">历史任务</text>
+      </view>
+      <view class="history-tags">
+        <view class="history-tag" wx:for="{{historyList}}" wx:key="*this" bindtap="onSelectHistory" data-waybill="{{item}}">{{item}}</view>
+      </view>
+    </view>
+  </view>
+</view>
