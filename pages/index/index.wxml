@@ -40,11 +40,50 @@
 
     <!-- 路线缩略地图 -->
     <view class="route-map-card" wx:if="{{mapMarkers.length > 0}}">
-      <view class="route-map-header" bindtap="toggleRouteMap">
-        <text class="route-map-title">🗺️ 配送路线总览</text>
-        <text class="route-map-toggle">{{showRouteMap ? '收起' : '展开'}}</text>
+      <view class="route-map-header">
+        <view class="route-map-header-left" bindtap="toggleRouteMap">
+          <text class="route-map-title">🗺️ 配送路线总览</text>
+        </view>
+        <view class="route-map-header-right">
+          <text class="route-map-toggle-text" bindtap="toggleMapText">{{showMapText ? '🙈 隐藏店名' : '👀 显示店名'}}</text>
+          <text class="route-map-refresh" bindtap="refreshDriverLocation">{{driverLocRefreshing ? '定位中...' : '📍 刷新位置'}}</text>
+          <text class="route-map-toggle" bindtap="toggleRouteMap">{{showRouteMap ? '收起' : '展开'}}</text>
+        </view>
+      </view>
+
+      <!-- 司机当前位置 → 当前目标站 的实时距离（单站/多站都显示） -->
+      <view class="driver-target-row" wx:if="{{driverToTargetDist}}">
+        <view class="driver-target-icon">🚗</view>
+        <view class="driver-target-info">
+          <text class="driver-target-label">距目标站 · {{driverToTargetName}}</text>
+          <view class="driver-target-stats">
+            <text class="driver-target-dist">{{driverToTargetDist}}</text>
+            <text class="driver-target-sep">·</text>
+            <text class="driver-target-dur">约 {{driverToTargetDur}}</text>
+          </view>
+        </view>
+      </view>
+      <view class="driver-target-row driver-target-pending" wx:elif="{{!driverLocReady}}">
+        <text class="driver-target-hint">📍 正在获取你的位置...</text>
+      </view>
+
+      <!-- 全程距离汇总（仅多站） -->
+      <view class="route-summary" wx:if="{{routeTotalDistance}}">
+        <view class="route-summary-item">
+          <text class="route-summary-label">全程驾车距离</text>
+          <text class="route-summary-value">{{routeTotalDistance}}</text>
+        </view>
+        <view class="route-summary-divider"></view>
+        <view class="route-summary-item">
+          <text class="route-summary-label">预计驾车耗时</text>
+          <text class="route-summary-value">{{routeTotalDuration}}</text>
+        </view>
+      </view>
+      <view class="route-summary route-summary-loading" wx:elif="{{mapMarkers.length >= 2 && !routeTotalDistance}}">
+        <text class="route-summary-hint">正在计算驾车距离...</text>
       </view>
       <map
+        id="routeMap"
         wx:if="{{showRouteMap}}"
         class="route-map"
         latitude="{{mapCenterLat}}"
@@ -57,6 +96,19 @@
         enable-zoom="{{true}}"
         bindmarkertap="onMapMarkerTap"
       />
+      <!-- 各段距离明细 -->
+      <view class="route-segments" wx:if="{{showRouteMap && routeSegments.length > 0}}">
+        <view class="route-seg-item {{item.done ? 'seg-done' : ''}} {{item.current ? 'seg-current' : ''}}" wx:for="{{routeSegments}}" wx:key="index">
+          <view class="route-seg-indicator">
+            <icon wx:if="{{item.done}}" type="success_no_circle" size="14" color="#07c160"/>
+            <view wx:elif="{{item.current}}" class="route-seg-current-dot"></view>
+            <view wx:else class="route-seg-dot"></view>
+          </view>
+          <text class="route-seg-text">{{item.from}} → {{item.to}}</text>
+          <text class="route-seg-dist">{{item.distText}}</text>
+          <text class="route-seg-dur">{{item.durText}}</text>
+        </view>
+      </view>
     </view>
 
     <view class="detail-card">
@@ -241,26 +293,31 @@
       <text class="nav-sheet-close" bindtap="closeNavSheet">✕</text>
     </view>
 
-    <view class="nav-sheet-loading" wx:if="{{navLoading}}">
-      <text>正在搜索附近门店...</text>
-    </view>
-
-    <view class="nav-sheet-list" wx:elif="{{navResults.length > 0}}">
-      <view class="nav-poi-item" wx:for="{{navResults}}" wx:key="index" bindtap="onSelectNavResult" data-idx="{{index}}">
-        <view class="nav-poi-main">
-          <text class="nav-poi-title">{{item.title}}</text>
-          <text class="nav-poi-distance" wx:if="{{item.distanceText}}">{{item.distanceText}}</text>
-        </view>
-        <text class="nav-poi-address">{{item.address}}</text>
+    <!-- 主按钮：使用原始坐标导航（优先推荐） -->
+    <view class="nav-primary-btn" bindtap="useOriginalNav">
+      <text class="nav-primary-icon">📍</text>
+      <view class="nav-primary-info">
+        <text class="nav-primary-label">使用原始坐标导航</text>
+        <text class="nav-primary-dest">{{displayNode.store_name}}</text>
       </view>
+      <text class="nav-primary-arrow">›</text>
     </view>
 
-    <view class="nav-sheet-empty" wx:else>
-      <text>附近未搜索到匹配门店，可使用原始坐标导航</text>
-    </view>
-
-    <view class="nav-sheet-footer">
-      <view class="nav-fallback-btn" bindtap="useOriginalNav">使用原始坐标导航</view>
+    <!-- 备选：附近搜索结果 -->
+    <view class="nav-alt-section">
+      <text class="nav-alt-title">附近相似门店（备选）</text>
+      <view class="nav-sheet-loading" wx:if="{{navLoading}}">
+        <text>搜索中...</text>
+      </view>
+      <block wx:elif="{{navResults.length > 0}}">
+        <view class="nav-alt-item" wx:for="{{navResults}}" wx:key="index" bindtap="onSelectNavResult" data-idx="{{index}}">
+          <text class="nav-alt-name">{{item.title}}</text>
+          <text class="nav-alt-dist" wx:if="{{item.distanceText}}">{{item.distanceText}}</text>
+        </view>
+      </block>
+      <view class="nav-alt-empty" wx:else>
+        <text>未搜索到附近匹配门店</text>
+      </view>
     </view>
   </view>
 </view>

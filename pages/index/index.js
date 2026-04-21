@@ -1,7 +1,7 @@
 // pages/index/index.js
 // ==================== 服务器配置 ====================
 const BASE_URL = 'http://8.166.131.218';
-const DB_NAME  = 'logistics_trace_real';
+const DB_NAME  = 'odoo_logistics_prod';
 const LOGIN_EMAIL    = 'feat_admin_0413@example.com';
 const LOGIN_PASSWORD = 'Temp123456';
 
@@ -30,10 +30,23 @@ Page({
 
     // 路线缩略地图
     showRouteMap: false,
+    showMapText: true,       // 控制是否显示地图上的完整地址名称
     mapMarkers: [],
     mapPolyline: [],
     mapCenterLat: 23.1,
     mapCenterLng: 113.3,
+    routeTotalDistance: '',  // 总驾车距离
+    routeTotalDuration: '',  // 总预计时间
+    routeSegments: [],       // 每段距离 [{from, to, distText, durText}]
+
+    // 司机当前位置 + 到目标站点的实时距离
+    driverLat: null,
+    driverLng: null,
+    driverLocReady: false,     // 是否已成功获取司机位置
+    driverToTargetDist: '',    // 司机 → 当前目标站 的驾车距离文本
+    driverToTargetDur: '',     // 司机 → 当前目标站 的预计时间文本
+    driverToTargetName: '',    // 当前目标站名称
+    driverLocRefreshing: false,// 刷新位置中
 
     // 【D5 新增】回仓交接专用状态机
     returnStage: 'pending', // 'pending' | 'gps_done' | 'photo_ready' | 'completed'
@@ -49,11 +62,13 @@ Page({
 
   _sessionId: '', // Odoo 会话 Cookie
   _imgCache: {},  // 服务器图片 URL → 本地临时路径缓存
+  _drivingRouteCache: {},  // 驾车距离缓存 { waybillNo: { segments, roadPoints } }
 
   onLoad() {
     const historyList = wx.getStorageSync('search_history') || [];
     this.setData({ historyList });
     this._loginOdoo(); // 启动时自动登录后端
+    this._fetchDriverLocation(true); // 静默获取司机当前位置
   },
 
   // ==================== 后端登录 ====================
@@ -144,6 +159,133 @@ Page({
     });
   },
 
+  // ==================== 司机当前位置 ====================
+  /**
+   * 获取司机当前 GPS 位置
+   * @param {boolean} silent 静默模式：失败不弹 toast，仅控制台提示
+   */
+  _fetchDriverLocation(silent = false) {
+    this.setData({ driverLocRefreshing: true });
+    wx.getLocation({
+      type: 'gcj02',
+      isHighAccuracy: true,
+      success: (res) => {
+        console.log('[DriverLoc] 司机位置:', res.latitude, res.longitude);
+        this.setData({
+          driverLat: res.latitude,
+          driverLng: res.longitude,
+          driverLocReady: true,
+          driverLocRefreshing: false,
+          mapCenterLat: res.latitude,
+          mapCenterLng: res.longitude
+        });
+
+        // 触发居中到当前司机的位置
+        if (this.data.showRouteMap) {
+          const mapCtx = wx.createMapContext('routeMap', this);
+          mapCtx.moveToLocation();
+        }
+
+        // 拿到位置后立即重算到目标站的距离 + 刷新地图标记
+        this._calcDriverToTarget();
+        this._refreshMapMarkersWithDriver();
+        if (!silent) wx.showToast({ title: '地图已定位并居中', icon: 'success' });
+      },
+      fail: (err) => {
+        console.warn('[DriverLoc] 获取位置失败:', err);
+        this.setData({ driverLocRefreshing: false });
+        if (!silent) wx.showToast({ title: '无法获取位置，请开启定位权限', icon: 'none' });
+      }
+    });
+  },
+
+  // 用户手动点击刷新位置按钮
+  refreshDriverLocation() {
+    this._fetchDriverLocation(false);
+  },
+
+  /**
+   * 算"司机当前位置 → 当前目标站"的驾车距离
+   * 当前目标站 = CURRENT 状态的站，若没有（全部已送达）则无需计算
+   */
+  _calcDriverToTarget() {
+    const { driverLat, driverLng, nodes } = this.data;
+    if (!driverLat || !driverLng || !nodes || !nodes.length) return;
+    const target = nodes.find(n => n.status === 'CURRENT');
+    if (!target || !target.lat || !target.lng) {
+      // 没有当前目标（全部已完成），清空
+      this.setData({ driverToTargetDist: '', driverToTargetDur: '', driverToTargetName: '' });
+      return;
+    }
+
+    const origin = `${driverLng},${driverLat}`;
+    const dest = `${parseFloat(target.lng)},${parseFloat(target.lat)}`;
+    console.log('[DriverLoc] 司机→目标 API:', target.store_name);
+
+    wx.request({
+      url: `https://restapi.amap.com/v3/direction/driving?origin=${origin}&destination=${dest}&key=${AMAP_KEY}&extensions=base&strategy=0`,
+      success: (res) => {
+        const data = res.data;
+        if (data && data.status === '1' && data.route && data.route.paths && data.route.paths.length > 0) {
+          const path = data.route.paths[0];
+          const distM = parseInt(path.distance) || 0;
+          const durS = parseInt(path.duration) || 0;
+          this.setData({
+            driverToTargetDist: distM >= 1000 ? (distM / 1000).toFixed(1) + ' km' : distM + ' m',
+            driverToTargetDur: durS >= 3600 ? Math.floor(durS / 3600) + ' 小时 ' + Math.round((durS % 3600) / 60) + ' 分钟' : Math.round(durS / 60) + ' 分钟',
+            driverToTargetName: target.store_name || ''
+          });
+          console.log('[DriverLoc] 司机→目标:', distM, 'm', durS, 's');
+        } else {
+          console.warn('[DriverLoc] 司机→目标 API 异常:', data && data.info);
+        }
+      },
+      fail: (err) => console.error('[DriverLoc] 司机→目标 请求失败:', err)
+    });
+  },
+
+  /**
+   * 刷新地图标记：把司机位置以蓝色圆点加到现有 markers 上（或替换已有的司机标记）
+   */
+  _refreshMapMarkersWithDriver() {
+    const { driverLat, driverLng, mapMarkers } = this.data;
+    if (!driverLat || !driverLng || !mapMarkers.length) return;
+    // 移除旧司机标记（id = 9999）
+    const others = mapMarkers.filter(m => m.id !== 9999);
+    const driverMarker = {
+      id: 9999,
+      latitude: driverLat,
+      longitude: driverLng,
+      width: 36,
+      height: 36,
+      iconPath: '', // 不用图片，用 callout + label
+      label: {
+        content: '我',
+        color: '#ffffff',
+        fontSize: 12,
+        anchorX: -8,
+        anchorY: -14,
+        borderRadius: 14,
+        bgColor: '#1989fa',
+        padding: 6,
+        textAlign: 'center'
+      },
+      callout: {
+        content: '📍 司机当前位置',
+        display: 'ALWAYS',
+        fontSize: 11,
+        borderRadius: 4,
+        padding: 4,
+        color: '#ffffff',
+        bgColor: '#1989fa',
+        borderColor: '#1989fa',
+        borderWidth: 1,
+        textAlign: 'center'
+      }
+    };
+    this.setData({ mapMarkers: [...others, driverMarker] });
+  },
+
   // ==================== 路线缩略地图 ====================
   _buildRouteMapData(stops) {
     const validStops = stops.filter(s => s.lat && s.lng && parseFloat(s.lat) && parseFloat(s.lng));
@@ -172,7 +314,7 @@ Page({
         },
         callout: {
           content: (s.store_name || '').slice(0, 12),
-          display: 'ALWAYS',
+          display: this.data.showMapText ? 'ALWAYS' : 'BYCLICK',
           fontSize: 11,
           borderRadius: 4,
           padding: 4,
@@ -185,15 +327,17 @@ Page({
       };
     });
 
-    // 构建路线连线
+    // 单站时无需连线；多站时才构建路线连线
     const points = validStops.map(s => ({ latitude: parseFloat(s.lat), longitude: parseFloat(s.lng) }));
-    const polyline = [{
+    const polyline = validStops.length >= 2 ? [{
       points,
       color: '#07c160',
-      width: 4,
+      width: 8,
+      borderColor: '#059F4D',
+      borderWidth: 1,
       dottedLine: false,
       arrowLine: true
-    }];
+    }] : [];
 
     // 计算地图中心点
     const lats = validStops.map(s => parseFloat(s.lat));
@@ -204,13 +348,189 @@ Page({
     return { mapMarkers: markers, mapPolyline: polyline, mapCenterLat: centerLat, mapCenterLng: centerLng, showRouteMap: true };
   },
 
+  /**
+   * 调用高德驾车路线规划 API，获取各站点间实际驾车距离/时间，以及真实道路轨迹
+   * 在 _buildRouteMapData 之后调用，异步更新地图 polyline 和距离信息
+   */
+  /**
+   * 调用高德驾车路线规划 API，获取各站点间实际驾车距离/时间和真实道路轨迹
+   * 串行 + 350ms 间隔，避免触发高德 QPS 限流；结果按运单号缓存
+   */
+  _calculateDrivingRoute(stops) {
+    const validStops = stops.filter(s => s.lat && s.lng && parseFloat(s.lat) && parseFloat(s.lng));
+    if (validStops.length < 2) {
+      console.log('[DrivingRoute] 有效站点不足 2 个，跳过');
+      return;
+    }
+
+    const waybillNo = this.data.waybill_no;
+    const currentIdx = validStops.findIndex(s => s.status === 'CURRENT');
+
+    // ---- 缓存命中：直接用上次结果，只刷新 done/current 状态 ----
+    const cached = this._drivingRouteCache[waybillNo];
+    if (cached && cached.segments.length === validStops.length - 1) {
+      console.log('[DrivingRoute] 命中缓存，跳过 API 调用');
+      const refreshed = cached.segments.map((seg, i) => ({
+        ...seg,
+        done: validStops[i + 1].status === 'COMPLETED',
+        current: (i + 1 === currentIdx)
+      }));
+      this._onDrivingRouteReady(refreshed, cached.roadPoints);
+      return;
+    }
+
+    const total = validStops.length - 1;
+    console.log('[DrivingRoute] 开始顺序计算', total, '段驾车距离（间隔 350ms）');
+
+    // 预构建每段信息
+    const tasks = [];
+    for (let i = 0; i < total; i++) {
+      tasks.push({
+        origin: `${parseFloat(validStops[i].lng)},${parseFloat(validStops[i].lat)}`,
+        dest: `${parseFloat(validStops[i + 1].lng)},${parseFloat(validStops[i + 1].lat)}`,
+        from: (validStops[i].store_name || '').slice(0, 8),
+        to: (validStops[i + 1].store_name || '').slice(0, 8),
+        done: validStops[i + 1].status === 'COMPLETED',
+        current: (i + 1 === currentIdx)
+      });
+    }
+
+    const segments = [];
+    const allRoadPoints = [];
+    const self = this;
+
+    const fetchOne = (idx) => {
+      if (idx >= total) {
+        // 全部完成 → 缓存 & 渲染
+        self._drivingRouteCache[waybillNo] = { segments, roadPoints: allRoadPoints };
+        self._onDrivingRouteReady(segments, allRoadPoints);
+        return;
+      }
+      const task = tasks[idx];
+      wx.request({
+        url: `https://restapi.amap.com/v3/direction/driving?origin=${task.origin}&destination=${task.dest}&key=${AMAP_KEY}&extensions=all&strategy=0`,
+        success: (res) => {
+          const data = res.data;
+          if (data && data.status === '1' && data.route && data.route.paths && data.route.paths.length > 0) {
+            const path = data.route.paths[0];
+            const distM = parseInt(path.distance) || 0;
+            const durS = parseInt(path.duration) || 0;
+            console.log(`[DrivingRoute] ${idx + 1}/${total} ${task.from}→${task.to}: ${distM}m ${durS}s`);
+            segments[idx] = {
+              from: task.from, to: task.to, distM, durS,
+              distText: distM >= 1000 ? (distM / 1000).toFixed(1) + ' km' : distM + ' m',
+              durText: durS >= 3600 ? Math.floor(durS / 3600) + 'h' + Math.round((durS % 3600) / 60) + 'min' : Math.round(durS / 60) + ' min',
+              done: task.done, current: task.current
+            };
+            const roadPoints = [];
+            (path.steps || []).forEach(step => {
+              if (step.polyline) {
+                step.polyline.split(';').forEach(p => {
+                  const [lng, lat] = p.split(',');
+                  if (lng && lat) roadPoints.push({ longitude: parseFloat(lng), latitude: parseFloat(lat) });
+                });
+              }
+            });
+            allRoadPoints[idx] = roadPoints;
+          } else {
+            console.warn(`[DrivingRoute] ${idx + 1}/${total} 异常:`, data && data.info);
+            segments[idx] = { from: task.from, to: task.to, distText: '--', durText: '--', distM: 0, durS: 0, done: task.done, current: task.current };
+            allRoadPoints[idx] = [];
+          }
+        },
+        fail: (err) => {
+          console.error(`[DrivingRoute] ${idx + 1}/${total} 失败:`, err);
+          segments[idx] = { from: task.from, to: task.to, distText: '--', durText: '--', distM: 0, durS: 0, done: task.done, current: task.current };
+          allRoadPoints[idx] = [];
+        },
+        complete: () => {
+          // 等 350ms 再发下一个，严格控制 QPS
+          setTimeout(() => fetchOne(idx + 1), 350);
+        }
+      });
+    };
+
+    fetchOne(0);
+  },
+
+  /** 所有段驾车路线全部返回后，汇总并更新 UI */
+  _onDrivingRouteReady(segments, allRoadPoints) {
+    // 汇总全部段的距离和时间（不分已完成/未完成，展示完整路线的总计）
+    let totalDist = 0, totalDur = 0;
+    segments.forEach(seg => {
+      totalDist += seg.distM || 0;
+      totalDur += seg.durS || 0;
+    });
+
+    // 如果所有段都返回 0 或失败，说明 API 不可用或坐标有问题
+    if (totalDist === 0) {
+      console.warn('[DrivingRoute] 所有段距离为 0，可能 API 无法计算或坐标异常');
+      this.setData({ routeTotalDistance: '', routeTotalDuration: '', routeSegments: [] });
+      return;
+    }
+
+    const totalDistText = totalDist >= 1000 ? (totalDist / 1000).toFixed(1) + ' km' : totalDist + ' m';
+    const totalDurText = totalDur >= 3600
+      ? Math.floor(totalDur / 3600) + ' 小时 ' + Math.round((totalDur % 3600) / 60) + ' 分钟'
+      : Math.round(totalDur / 60) + ' 分钟';
+
+    console.log('[DrivingRoute] 总计:', totalDistText, totalDurText);
+
+    // 拼接全部真实道路轨迹
+    let mergedPoints = [];
+    allRoadPoints.forEach(pts => {
+      if (pts && pts.length) mergedPoints = mergedPoints.concat(pts);
+    });
+
+    const updateData = {
+      routeTotalDistance: totalDistText,
+      routeTotalDuration: totalDurText,
+      routeSegments: segments
+    };
+
+    // 用真实道路轨迹替换直线连线
+    if (mergedPoints.length > 1) {
+      updateData.mapPolyline = [{
+        points: mergedPoints,
+        color: '#07c160',
+        width: 8,
+        borderColor: '#059F4D',
+        borderWidth: 1,
+        dottedLine: false,
+        arrowLine: true
+      }];
+    }
+
+    this.setData(updateData);
+  },
+
+  // 切换地图上方门店名称显示/隐藏
+  toggleMapText() {
+    const newVal = !this.data.showMapText;
+    this.setData({ showMapText: newVal });
+    this._updateMarkerTextVisibility();
+  },
+
+  _updateMarkerTextVisibility() {
+    const { mapMarkers, showMapText } = this.data;
+    const newMarkers = mapMarkers.map(m => {
+      // 司机节点的 ID 为 9999 定位标不隐藏文字
+      if (m.id !== 9999 && m.callout) {
+        m.callout.display = showMapText ? 'ALWAYS' : 'BYCLICK';
+      }
+      return m;
+    });
+    this.setData({ mapMarkers: newMarkers });
+  },
+
   toggleRouteMap() {
     this.setData({ showRouteMap: !this.data.showRouteMap });
   },
 
-  // 点击地图上的标记 → 切换到对应站点
+  // 点击地图上的标记 → 切换到对应站点（忽略司机位置标记 id=9999）
   onMapMarkerTap(e) {
     const idx = e.markerId;
+    if (idx === 9999) return; // 司机标记不触发切站
     const validStops = this.data.nodes.filter(s => s.lat && s.lng && parseFloat(s.lat) && parseFloat(s.lng));
     const node = validStops[idx];
     if (node) {
@@ -244,6 +564,17 @@ Page({
       isSubmitting: false,
       // D2: 补清搜索单号
       searchWaybillNo: "",
+      // 重置路线距离数据
+      routeTotalDistance: '',
+      routeTotalDuration: '',
+      routeSegments: [],
+      mapMarkers: [],
+      mapPolyline: [],
+      showRouteMap: false,
+      // 重置司机→目标距离（保留 driverLat/Lng 免得重新授权）
+      driverToTargetDist: '',
+      driverToTargetDur: '',
+      driverToTargetName: '',
       // D5: 重置回仓状态
       returnStage: 'pending',
       returnTime: '',
@@ -528,6 +859,15 @@ Page({
     });
     // 下载当前节点的服务器图片到本地（解决跨设备白图问题）
     this._resolveNodeImages();
+    // 异步计算各站点间实际驾车距离（多站才有意义）
+    this._calculateDrivingRoute(processStops);
+    // 计算司机→当前目标站的实时距离；若司机位置还没拿到就尝试再取一次
+    if (this.data.driverLocReady) {
+      this._calcDriverToTarget();
+      this._refreshMapMarkersWithDriver();
+    } else {
+      this._fetchDriverLocation(true);
+    }
   },
 
   onSelectHistory(e) {
