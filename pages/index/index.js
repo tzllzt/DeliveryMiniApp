@@ -1356,39 +1356,19 @@ Page({
           return;
         }
         const traceEventId = body1.data.trace_event_id;
-        wx.showLoading({ title: '②/③ 生成证据中', mask: true });
-
-        // ===== 第二步：创建证据对象 =====
-        wx.request({
-          url: `${BASE_URL}/api/mini/logistics/evidences`,
-          method: 'POST',
-          header: this._buildHeader('application/json'),
-          data: {
-            trace_id: traceEventId,
-            evidence_type: 'image'
-          },
-          success: (res2) => {
-            const body2 = res2.data;
-            if (!body2 || !body2.ok) {
-              this._submitFail(body2 ? body2.message : '创建证据失败');
-              return;
-            }
-            const evidenceId = body2.data.evidence_id;
-            this._uploadImagesSequential(evidenceId, tempImages, 0, [], []);
-          },
-          fail: () => this._submitFail('创建证据网络异常')
-        });
+        // 每张图独立新建一条 evidence，共享同一 traceEventId
+        // evidence 模型只能存 1 张图，复用同一 evidence 会相互覆盖
+        this._uploadPhotoWithNewEvidence(traceEventId, tempImages, 0, [], []);
       },
       fail: () => this._submitFail('创建留痕网络异常')
     });
     });
   },
 
-  // 顺序上传多张图片到同一 evidence，保留服务器返回的 preview_url / access_key
-  _uploadImagesSequential(evidenceId, tempImages, index, previewUrls, accessKeys) {
+  // 每张图独立新建 1 条 evidence 再上传 1 张图，共享同一 traceEventId
+  _uploadPhotoWithNewEvidence(traceEventId, tempImages, index, previewUrls, accessKeys) {
     const total = tempImages.length;
     if (index >= total) {
-      // 全部上传完成
       wx.hideLoading();
       wx.showToast({ title: `已上传 ${total} 张照片`, icon: 'success' });
       const now = this._formatTime(new Date());
@@ -1398,24 +1378,41 @@ Page({
       return;
     }
 
-    wx.showLoading({ title: `③/③ 上传照片中 (${index + 1}/${total})`, mask: true });
-    wx.uploadFile({
-      url: `${BASE_URL}/api/mini/logistics/evidences/${evidenceId}/images`,
-      filePath: tempImages[index].path,
-      name: 'file',
-      header: this._buildHeader(),
-      success: (res) => {
-        let body;
-        try { body = JSON.parse(res.data); } catch(e) { body = null; }
-        if (!body || !body.ok) {
-          this._submitFail(body ? body.message : `第 ${index + 1} 张上传失败`);
+    wx.showLoading({ title: `②/③ 生成证据 (${index + 1}/${total})`, mask: true });
+    wx.request({
+      url: `${BASE_URL}/api/mini/logistics/evidences`,
+      method: 'POST',
+      header: this._buildHeader('application/json'),
+      data: { trace_id: traceEventId, evidence_type: 'image' },
+      success: (res2) => {
+        const body2 = res2.data;
+        if (!body2 || !body2.ok) {
+          this._submitFail(body2 ? body2.message : `第 ${index + 1} 张证据创建失败`);
           return;
         }
-        previewUrls.push(body.data.preview_url || '');
-        accessKeys.push(body.data.image_access_key || '');
-        this._uploadImagesSequential(evidenceId, tempImages, index + 1, previewUrls, accessKeys);
+        const evidenceId = body2.data.evidence_id;
+
+        wx.showLoading({ title: `③/③ 上传照片 (${index + 1}/${total})`, mask: true });
+        wx.uploadFile({
+          url: `${BASE_URL}/api/mini/logistics/evidences/${evidenceId}/images`,
+          filePath: tempImages[index].path,
+          name: 'file',
+          header: this._buildHeader(),
+          success: (res3) => {
+            let body;
+            try { body = JSON.parse(res3.data); } catch(e) { body = null; }
+            if (!body || !body.ok) {
+              this._submitFail(body ? body.message : `第 ${index + 1} 张上传失败`);
+              return;
+            }
+            previewUrls.push(body.data.preview_url || '');
+            accessKeys.push(body.data.image_access_key || '');
+            this._uploadPhotoWithNewEvidence(traceEventId, tempImages, index + 1, previewUrls, accessKeys);
+          },
+          fail: () => this._submitFail(`第 ${index + 1} 张网络异常`)
+        });
       },
-      fail: () => this._submitFail(`第 ${index + 1} 张网络异常`)
+      fail: () => this._submitFail(`第 ${index + 1} 张证据网络异常`)
     });
   },
 
