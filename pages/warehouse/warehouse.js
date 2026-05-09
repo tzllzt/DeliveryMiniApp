@@ -1,8 +1,6 @@
 // pages/warehouse/warehouse.js
-const BASE_URL = 'http://8.166.131.218';
-const DB_NAME  = 'logistics_trace_real';
-const LOGIN_EMAIL    = 'feat_admin_0413@example.com';
-const LOGIN_PASSWORD = 'Temp123456';
+const { BASE_URL, DB_NAME, LOGIN_EMAIL, LOGIN_PASSWORD } = require('../../utils/config');
+const { uploadPhotos, uploadOnePhoto, ensureCapability, _resetCapability } = require('../../utils/imageUploader');
 
 Page({
   data: {
@@ -10,6 +8,13 @@ Page({
     searchWaybillNo: "",
     historyList: [],
     waybill_no: "",
+    routeCacheKey: "",
+    billCacheKey: "",
+    isBatchRoute: false,
+
+    // 批次相关
+    showBatchSheet: false,
+    batchList: [],
 
     // 站点（倒序展示）
     nodes: [],
@@ -32,6 +37,15 @@ Page({
 
   _sessionId: '',
   _imgCache: {},
+  _routeReqId: 0,
+
+  _buildProgressCacheKey(routeKey) {
+    return `wh_progress_${routeKey}`;
+  },
+
+  _buildBillCacheKey(routeKey) {
+    return `wh_bill_${routeKey}`;
+  },
 
   onLoad() {
     const historyList = wx.getStorageSync('wh_search_history') || [];
@@ -62,9 +76,14 @@ Page({
         } else {
           wx.showToast({ title: '登录失败', icon: 'none' });
         }
+        if (match || (res.data && res.data.result && res.data.result.uid)) {
+          _resetCapability();
+          ensureCapability(this._buildHeader.bind(this)).then(c => console.log('[capability] 登录后重拉:', c));
+        }
       },
       fail: () => wx.showToast({ title: '无法连接服务器', icon: 'none' })
     });
+
   },
 
   _buildHeader(contentType) {
@@ -72,6 +91,101 @@ Page({
     if (contentType) header['Content-Type'] = contentType;
     if (this._sessionId) header['Cookie'] = `session_id=${this._sessionId}`;
     return header;
+  },
+
+  _callKw(model, method, args = [], kwargs = {}) {
+    return new Promise((resolve, reject) => {
+      wx.request({
+        url: `${BASE_URL}/web/dataset/call_kw/${model}/${method}`,
+        method: 'POST',
+        header: this._buildHeader('application/json'),
+        data: {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: { model, method, args, kwargs }
+        },
+        success: (res) => {
+          const body = res.data;
+          if (body && body.result !== undefined) return resolve(body.result);
+          reject(body && body.error ? body.error : body);
+        },
+        fail: reject
+      });
+    });
+  },
+
+  _currentBizWaybillNo(nodeOverride) {
+    const node = nodeOverride || this.data.displayNode || {};
+    // 逻辑：1. 节点单号 > 2. 当前加载的主单号 > 3. 搜索框里的单号
+    return node.waybill_no || this.data.waybill_no || this.data.searchWaybillNo || '';
+  },
+
+  _fetchStopsByWaybill(waybillNo) {
+    return new Promise((resolve, reject) => {
+      wx.request({
+        url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops`,
+        method: 'GET',
+        header: this._buildHeader(),
+        timeout: 10000,
+        success: (res) => {
+          const body = res.data;
+          if (body && body.ok && body.data) return resolve(body.data);
+          reject({ statusCode: res.statusCode, body });
+        },
+        fail: reject
+      });
+    });
+  },
+
+  _tryFetchBatchRoute(batchNo) {
+    return this._callKw(
+      'logistics.dispatch.waybill',
+      'search_read',
+      [[['batch_id.name', '=', batchNo]]],
+      { fields: ['id', 'name', 'waybill_no', 'route_seq', 'store_name'], order: 'route_seq asc, id asc' }
+    ).then((rows) => {
+      const waybills = Array.isArray(rows) ? rows.filter(r => (r.waybill_no || r.name)) : [];
+      if (!waybills.length) throw new Error('batch_not_found');
+
+      return Promise.all(
+        waybills.map((w) => {
+          const bizWaybillNo = w.waybill_no || w.name;
+          return this._fetchStopsByWaybill(bizWaybillNo).then((data) => ({
+            meta: w,
+            data
+          }));
+        })
+      ).then((items) => {
+        const mergedStops = [];
+        items.forEach(({ meta, data }) => {
+          const bizWaybillNo = meta.waybill_no || meta.name;
+          (data.stops || []).forEach((stop, idx) => {
+            mergedStops.push({
+              ...stop,
+              waybill_no: bizWaybillNo,
+              batch_no: batchNo,
+              node_id: `${bizWaybillNo}_${stop.stop_seq || idx + 1}`
+            });
+          });
+        });
+
+        return {
+          waybill_no: batchNo,
+          batch_no: batchNo,
+          is_batch_route: true,
+          route_cache_key: `batch_${batchNo}_${waybills.map(w => w.id).join('_')}`,
+          stops: mergedStops
+        };
+      });
+    });
+  },
+
+  _hasBatchMatch(batchNo) {
+    return this._callKw(
+      'logistics.dispatch.waybill',
+      'search_count',
+      [[['batch_id.name', '=', batchNo]]]
+    ).then((count) => Number(count || 0) > 0).catch(() => false);
   },
 
   // 抓一次实时 GPS，2.5 秒超时兜底；失败/超时返回空串
@@ -150,8 +264,95 @@ Page({
     });
   },
 
+  _applyRouteData(searchNo, routeData) {
+    this._pushHistory(searchNo);
+    const rawStops = routeData.stops || [];
+    const isBatchRoute = !!routeData.is_batch_route;
+    const routeKey = routeData.route_cache_key || searchNo;
+    const progressCacheKey = this._buildProgressCacheKey(routeKey);
+    const billCacheKey = this._buildBillCacheKey(routeKey);
+    const cachedProgress = wx.getStorageSync(progressCacheKey) || {};
+    const reversed = [...rawStops].reverse();
+    const total = reversed.length;
+    const processed = reversed.map((s, idx) => {
+      // 【关键修复】极大量 Bug 源于 s.node_id 是 undefined，导致到处查索引 0
+      const definitiveNodeId = (s.node_id || (s.id ? String(s.id) : null) || `${routeKey}_idx_${idx}`) + '_warehouse';
+      s.node_id = definitiveNodeId;
+
+      let uiStatus = 'PENDING';
+      const bStatus = String(s.status).toUpperCase();
+      const nodeCache = cachedProgress[definitiveNodeId] || {};
+      const allServerImgs = Array.isArray(s.evidence_images) ? s.evidence_images : [];
+      const warehouseImgs = allServerImgs.filter(img => {
+        if (img.trace_type) return img.trace_type === 'load';
+        return img.upload_role !== 'driver';
+      });
+
+      // 完全恢复对 Odoo 原生 status 字段的支持（之前被误删掉，导致没图永远无法变成 COMPLETED）
+      if (
+        bStatus === 'COMPLETED' || 
+        ['loaded'].includes(s.status) || 
+        warehouseImgs.length > 0 || 
+        nodeCache.status === 'COMPLETED'
+      ) {
+        uiStatus = 'COMPLETED';
+      }
+      let displayImages = warehouseImgs.map(img => {
+        let url = img.preview_url || '';
+        if (url && url.startsWith('/')) url = BASE_URL + url;
+        return url || `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}`;
+      }).filter(Boolean);
+      if (!displayImages.length && nodeCache.photo) displayImages = [nodeCache.photo];
+      return {
+        ...s,
+        display_seq: total - idx,
+        status: uiStatus,
+        photo: displayImages[0] || '',
+        displayImages,
+        photoTime: nodeCache.photoTime || '',
+        evidence_images: allServerImgs,
+        warehouse_images: warehouseImgs
+      };
+    });
+
+    const waybillCache = isBatchRoute ? {} : (wx.getStorageSync(billCacheKey) || {});
+    if (waybillCache.isDeparted) {
+      this.setData({ isDeparted: true, departInfo: waybillCache.departInfo });
+    }
+    let foundCurrent = false;
+    for (let s of processed) {
+      if (s.status === 'PENDING' && !foundCurrent) {
+        s.status = 'CURRENT';
+        foundCurrent = true;
+      }
+    }
+
+    if (!processed.length) {
+      wx.showToast({ title: '无有效站点结构', icon: 'none' });
+      return;
+    }
+
+    const allDone = processed.every(s => s.status === 'COMPLETED');
+    const current = processed.find(s => s.status === 'CURRENT') || processed[processed.length - 1];
+    this.setData({
+      waybill_no: searchNo,
+      routeCacheKey: routeKey,
+      billCacheKey,
+      isBatchRoute,
+      nodes: processed,
+      activeNodeId: current ? current.node_id : null,
+      displayNode: current || {},
+      allStopsConfirmed: allDone,
+      truckPhotos: [],
+      isDeparted: !!waybillCache.isDeparted,
+      departInfo: waybillCache.departInfo || null
+    });
+    this._resolveNodeImages();
+  },
+
   // 【新增】真实获取路线数据接口
   fetchStops(waybillNo) {
+    const reqId = ++this._routeReqId;
     if (!this.data.isLoggedIn) {
       wx.showLoading({ title: '货运中心连接中...', mask: true });
       // 循环检查登录状态，每 500ms 检查一次，最多重试 6 次 (3秒)
@@ -160,9 +361,11 @@ Page({
         retryCount++;
         if (this.data.isLoggedIn) {
           clearInterval(timer);
+          if (reqId !== this._routeReqId) return;
           this.fetchStops(waybillNo);
         } else if (retryCount >= 6) {
           clearInterval(timer);
+          if (reqId !== this._routeReqId) return;
           wx.hideLoading();
           wx.showToast({ title: '连接超时，请重试', icon: 'none' });
         }
@@ -172,19 +375,23 @@ Page({
 
     wx.showLoading({ title: '正在同步货单...', mask: true });
     wx.request({
-      url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops`,
+      url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
       method: 'GET',
       header: this._buildHeader(),
       success: (res) => {
+        if (reqId !== this._routeReqId) return;
         wx.hideLoading();
         const body = res.data;
         const statusCode = res.statusCode;
         if (body && body.ok && body.data) {
           this._pushHistory(waybillNo);
           const rawStops = body.data.stops || [];
-          
+
           // 获取本地进度备忘录
-          const cachedProgress = wx.getStorageSync(`wh_progress_${waybillNo}`) || {};
+          const routeKey = waybillNo;
+          const progressCacheKey = this._buildProgressCacheKey(routeKey);
+          const billCacheKey = this._buildBillCacheKey(routeKey);
+          const cachedProgress = wx.getStorageSync(progressCacheKey) || {};
           
           // 仓库端逻辑：倒序展示 (12 -> 1)
           const reversed = [...rawStops].reverse();
@@ -194,15 +401,21 @@ Page({
           const processed = reversed.map((s, idx) => {
             let uiStatus = 'PENDING';
             const bStatus = String(s.status).toUpperCase();
-            const nodeCache = cachedProgress[s.node_id || idx] || {};
+            const definitiveNodeId = (s.node_id || idx) + '_warehouse';
+            const nodeCache = cachedProgress[definitiveNodeId] || {};
 
             // 如果后端说是 COMPLETED 或者本地备忘录记为已完成
-            if (bStatus === 'COMPLETED' || ['loaded', 'arrived', 'signed'].includes(s.status) || nodeCache.status === 'COMPLETED') {
+            const allServerImgs = Array.isArray(s.evidence_images) ? s.evidence_images : [];
+            const warehouseImgs = allServerImgs.filter(img => {
+              if (img.trace_type) return img.trace_type === 'load';
+              return img.upload_role !== 'driver';
+            });
+
+            if (bStatus === 'COMPLETED' || warehouseImgs.length > 0 || nodeCache.status === 'COMPLETED') {
               uiStatus = 'COMPLETED';
             }
-            // 从后端 evidence_images 恢复已上传照片（所有人可见）
-            const serverImgs = Array.isArray(s.evidence_images) ? s.evidence_images : [];
-            let displayImages = serverImgs.map(img => {
+            // 从后端 evidence_images 恢复已上传照片（仅展示仓库端上传的）
+            let displayImages = warehouseImgs.map(img => {
               let url = img.preview_url || '';
               if (url && url.startsWith('/')) url = BASE_URL + url;
               return url || `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}`;
@@ -217,12 +430,13 @@ Page({
               photo: displayImages[0] || '',
               displayImages: displayImages,
               photoTime: nodeCache.photoTime || '',
-              evidence_images: serverImgs
+              evidence_images: allServerImgs,
+              warehouse_images: warehouseImgs
             };
           });
           
           // 额外恢复出发状态
-          const waybillCache = wx.getStorageSync(`wh_bill_${waybillNo}`) || {};
+          const waybillCache = wx.getStorageSync(billCacheKey) || {};
           if (waybillCache.isDeparted) {
              this.setData({ isDeparted: true, departInfo: waybillCache.departInfo });
           }
@@ -236,48 +450,115 @@ Page({
             }
           }
 
+          // 预防空数组导致崩溃
+          if (processed.length === 0) {
+            wx.showToast({ title: '无有效站点结构', icon: 'none' });
+            return;
+          }
+
           const allDone = processed.every(s => s.status === 'COMPLETED');
           const current = processed.find(s => s.status === 'CURRENT') || processed[processed.length - 1];
 
           this.setData({
             waybill_no: waybillNo,
+            routeCacheKey: routeKey,
+            billCacheKey,
+            isBatchRoute: false,
             nodes: processed,
-            activeNodeId: current.node_id,
-            displayNode: current,
+            activeNodeId: current ? current.node_id : null,
+            displayNode: current || {},
             allStopsConfirmed: allDone,
             truckPhotos: [],
-            isDeparted: false,
-            departInfo: null
+            isDeparted: !!waybillCache.isDeparted,
+            departInfo: waybillCache.departInfo || null
           });
           this._resolveNodeImages();
 
         } else if (statusCode === 404) {
-          wx.showToast({ title: `运单 ${waybillNo} 不存在`, icon: 'none', duration: 2500 });
+          this._tryFetchBatchRoute(waybillNo).then((batchData) => {
+            if (reqId !== this._routeReqId) return;
+            this._applyRouteData(waybillNo, batchData);
+          }).catch(() => {
+            if (reqId !== this._routeReqId) return;
+            this._handleNewWaybill(waybillNo);
+          });
+          return;
+          // 后端 /stops 接口在 trace_event 表为空时会 404。
+          // 仓库端本就是首个触达新运单的角色，此处按"新装车任务"放行，
+          // 首次 POST /traces 会把该运单种入 trace_event，后续查询即可命中。
+          // 待后端补 waybill_stops 主数据表后此兜底可删。
+          this._handleNewWaybill(waybillNo);
         } else {
           wx.showToast({ title: (body && body.message) || `查询失败 (${statusCode || '未知'})`, icon: 'none' });
         }
       },
       fail: () => {
+        if (reqId !== this._routeReqId) return;
         wx.hideLoading();
         wx.showToast({ title: '网络请求失败', icon: 'none' });
       }
     });
   },
-
   onSearch() {
     const query = this.data.searchWaybillNo.trim();
-    if (!query) return wx.showToast({ title: '请输入运单号', icon: 'none' });
+    if (!query) return wx.showToast({ title: '请输入批次号/运单号', icon: 'none' });
 
     // 写入历史的动作挪到 fetchStops 成功回调里，避免错单号污染缓存
     this.fetchStops(query);
   },
 
-  // 点击历史单号 → 直接触发查询（不依赖 setData 的异步回填）
+  // 新装车任务兜底：当 /stops 因 trace_event 为空返回 404 时调用，
+  // 弹框询问后合成一个占位站点，允许用户开启装车流程。
+  _handleNewWaybill(waybillNo) {
+    wx.showModal({
+      title: '新装车任务',
+      content: `运单 ${waybillNo} 尚无装车记录，是否作为新任务开始？`,
+      confirmText: '开始装车',
+      cancelText: '取消',
+      success: (res) => {
+        if (!res.confirm) return;
+        this._pushHistory(waybillNo);
+        const placeholderStop = {
+          node_id: 1,
+          stop_seq: 1,
+          display_seq: 1,
+          store_name: `装车起点 · ${waybillNo}`,
+          address: '仓库待确认',
+          status: 'CURRENT',
+          photo: '',
+          displayImages: [],
+          evidence_images: [],
+          photoTime: '',
+          lat: null,
+          lng: null,
+          contact_name: '',
+          contact_phone: '',
+          contact_list: []
+        };
+        this.setData({
+          waybill_no: waybillNo,
+          routeCacheKey: waybillNo,
+          billCacheKey: this._buildBillCacheKey(waybillNo),
+          isBatchRoute: false,
+          nodes: [placeholderStop],
+          activeNodeId: 1,
+          displayNode: placeholderStop,
+          allStopsConfirmed: false,
+          truckPhotos: [],
+          isDeparted: false,
+          departInfo: null
+        });
+      }
+    });
+  },
+
+  // 点击历史单号 → 直接触发查询分发（支持批次与查单）
   onSelectHistory(e) {
     const waybill = e.currentTarget.dataset.waybill;
     if (!waybill) return;
-    this.setData({ searchWaybillNo: waybill });
-    this.fetchStops(waybill);
+    this.setData({ searchWaybillNo: waybill }, () => {
+      this.onSearch();
+    });
   },
 
   onClearHistory() {
@@ -303,7 +584,7 @@ Page({
 
   resetToEmpty() {
     this.setData({
-      searchWaybillNo: "", waybill_no: "", nodes: [], activeNodeId: null,
+      searchWaybillNo: "", waybill_no: "", routeCacheKey: "", billCacheKey: "", isBatchRoute: false, nodes: [], activeNodeId: null,
       displayNode: {}, tempStopPhotos: [], truckPhotos: [], allStopsConfirmed: false, isDeparted: false, departInfo: null
     });
   },
@@ -325,9 +606,27 @@ Page({
       count: remaining,
       mediaType: ['image'],
       sourceType: ['album', 'camera'],
-      sizeType: ['compressed'],
-      success: (res) => {
-        const newPhotos = res.tempFiles.map(f => ({ path: f.tempFilePath }));
+      sizeType: ['original'],
+      success: async (res) => {
+        wx.showLoading({ title: '压缩照片中...', mask: true });
+        const newPhotos = [];
+        for (let f of res.tempFiles) {
+          try {
+            // 平衡压缩：调整到 80% 质量，确保货品外观和单据文字清晰
+            const compressedRes = await new Promise((resolve, reject) => {
+              wx.compressImage({
+                src: f.tempFilePath,
+                quality: 95,
+                success: (r) => resolve(r),
+                fail: () => resolve({ tempFilePath: f.tempFilePath }) // 失败兜底用原图
+              });
+            });
+            newPhotos.push({ path: compressedRes.tempFilePath });
+          } catch (error) {
+            newPhotos.push({ path: f.tempFilePath });
+          }
+        }
+        wx.hideLoading();
         const merged = [...this.data.tempStopPhotos, ...newPhotos].slice(0, this.data.MAX_PHOTOS);
         this.setData({ tempStopPhotos: merged });
       }
@@ -355,6 +654,7 @@ Page({
     if (this.data.tempStopPhotos.length === 0) return wx.showToast({ title: '请先拍照', icon: 'none' });
 
     // 【乐观更新】立即在本地标记完成，切换 UI
+    this.setData({ isSubmitting: true });
     const now = this._formatTime(new Date());
     const snapshot = {
       nodes: JSON.parse(JSON.stringify(this.data.nodes)),
@@ -377,9 +677,7 @@ Page({
       this.setData({ nodes, tempStopPhotos: [] });
       this._switchToNextOrFinish(idx, nodes);
     }
-
-    this.setData({ isSubmitting: true });
-    this._startUploadChain(submittingNodeId, photoPaths, (success) => {
+    this._startUploadChain(submittingNodeId, photoPaths, (success, errMsg) => {
        if (!success) {
          this.setData({
            nodes: snapshot.nodes,
@@ -388,7 +686,13 @@ Page({
            allStopsConfirmed: snapshot.allStopsConfirmed,
            tempStopPhotos: snapshot.tempStopPhotos
          });
-         wx.showToast({ title: '同步失败，请重试', icon: 'none' });
+         console.error('[仓库端上传链失败]', errMsg);
+         wx.showModal({
+           title: '同步失败',
+           content: errMsg || '未知错误，请重试',
+           showCancel: false,
+           confirmText: '知道了'
+         });
        } else {
          this._syncStopCache(submittingNodeId, 'COMPLETED', now);
        }
@@ -398,11 +702,11 @@ Page({
 
   // 【新增】仓库站点进度缓存
   _syncStopCache(nodeId, status, photoTime) {
-    const waybillNo = this.data.waybill_no;
-    if (!waybillNo) return;
-    const key = `wh_progress_${waybillNo}`;
+    const routeKey = this.data.routeCacheKey || this.data.waybill_no;
+    if (!routeKey) return;
+    const key = this._buildProgressCacheKey(routeKey);
     const cache = wx.getStorageSync(key) || {};
-    cache[nodeId] = { status, photoTime };
+    cache[nodeId + '_warehouse'] = { status, photoTime };
     wx.setStorageSync(key, cache);
   },
 
@@ -424,64 +728,51 @@ Page({
   _startUploadChain(nodeId, photoPaths, callback) {
     // 兼容旧的单张字符串调用
     if (typeof photoPaths === 'string') photoPaths = [photoPaths];
-    const storeName = this.data.displayNode.store_name || '';
+    const currentNode = this.data.nodes.find(n => n.node_id === nodeId) || this.data.displayNode || {};
+    const storeName = currentNode.store_name || '';
+    const bizWaybillNo = this._currentBizWaybillNo(currentNode);
     this._getLocationText().then((gps) => {
     const locationText = gps ? `${gps} | 装货:${storeName}` : `仓库装货: ${storeName}`;
+    const traceBody = {
+      biz_type: 'waybill',
+      waybill_no: bizWaybillNo,
+      trace_type: 'load',
+      route_sequence: currentNode.stop_seq || 1,
+      location_text: locationText
+    };
+    console.log('[Step1 POST /traces] req:', traceBody);
     wx.request({
       url: `${BASE_URL}/api/mini/logistics/traces`,
       method: 'POST',
       header: this._buildHeader('application/json'),
-      data: {
-        biz_type: 'waybill',
-        waybill_no: this.data.waybill_no,
-        trace_type: 'load',
-        route_sequence: nodeId,
-        location_text: locationText
-      },
+      // 显式字符串化，绕过 wx.request 在 application/json 下的自动序列化差异
+      // （经验证：传对象时后端 httprequest.get_json() 读不到 body，400 报缺字段）
+      data: JSON.stringify(traceBody),
       success: (res1) => {
+        console.log('[Step1 POST /traces] resp:', res1.statusCode, res1.data);
         const b1 = res1.data;
-        if (!b1 || !b1.ok) return callback(false);
+        if (!b1 || !b1.ok) {
+          const msg = `Step1 /traces 失败 [${res1.statusCode}] ${(b1 && (b1.message || b1.error)) || JSON.stringify(b1).slice(0, 120)}`;
+          return callback(false, msg);
+        }
 
-        wx.request({
-          url: `${BASE_URL}/api/mini/logistics/evidences`,
-          method: 'POST',
-          header: this._buildHeader('application/json'),
-          data: { trace_id: b1.data.trace_event_id, evidence_type: 'image' },
-          success: (res2) => {
-            const b2 = res2.data;
-            if (!b2 || !b2.ok) return callback(false);
-
-            this._uploadStopPhotosSequential(b2.data.evidence_id, photoPaths, 0, callback);
-          },
-          fail: () => callback(false)
+        // 重构后：每张照片独立 evidence，通过 utils/imageUploader 走 capability-driven 上传
+        uploadPhotos({
+          traceEventId: b1.data.trace_event_id,
+          filePaths: photoPaths,
+          getHeader: this._buildHeader.bind(this),
+          onProgress: (i, n) => wx.showLoading({ title: `上传照片 (${i}/${n})`, mask: true }),
+          uploadRole: 'warehouse'
+        }).then(() => {
+          wx.hideLoading();
+          callback(true);
+        }).catch((err) => {
+          wx.hideLoading();
+          callback(false, (err && err.message) || '上传失败');
         });
       },
-      fail: () => callback(false)
+      fail: (e) => callback(false, `Step1 /traces 网络失败: ${e && e.errMsg}`)
     });
-    });
-  },
-
-  // 逐张上传站点装货照片
-  _uploadStopPhotosSequential(evidenceId, photoPaths, index, callback) {
-    if (index >= photoPaths.length) { wx.hideLoading(); return callback(true); }
-
-    wx.showLoading({ title: `上传照片 (${index + 1}/${photoPaths.length})`, mask: true });
-    wx.uploadFile({
-      url: `${BASE_URL}/api/mini/logistics/evidences/${evidenceId}/images`,
-      filePath: photoPaths[index],
-      name: 'file',
-      header: this._buildHeader(),
-      success: (res) => {
-        let body; try { body = JSON.parse(res.data); } catch(e) { body = null; }
-        if (body && body.ok) {
-          console.log(`[仓库端] 站点照片 ${index + 1}/${photoPaths.length} 上传成功`);
-          this._uploadStopPhotosSequential(evidenceId, photoPaths, index + 1, callback);
-        } else {
-          wx.hideLoading();
-          callback(false);
-        }
-      },
-      fail: () => { wx.hideLoading(); callback(false); }
     });
   },
 
@@ -515,14 +806,29 @@ Page({
       count: remaining,
       mediaType: ['image'],
       sourceType: ['album', 'camera'],
-      sizeType: ['compressed'],
-      success: (res) => {
+      sizeType: ['original'],
+      success: async (res) => {
+        wx.showLoading({ title: '压缩车厢照...', mask: true });
         const now = this._formatTime(new Date());
-        const newPhotos = res.tempFiles.map(f => ({
-          path: f.tempFilePath,
-          time: now,
-          uploaded: false
-        }));
+        const newPhotos = [];
+        
+        for (let f of res.tempFiles) {
+          try {
+            const compressedRes = await new Promise((resolve, reject) => {
+              wx.compressImage({
+                src: f.tempFilePath,
+                quality: 95,
+                success: (r) => resolve(r),
+                fail: () => resolve({ tempFilePath: f.tempFilePath })
+              });
+            });
+            newPhotos.push({ path: compressedRes.tempFilePath, time: now, uploaded: false });
+          } catch (error) {
+            newPhotos.push({ path: f.tempFilePath, time: now, uploaded: false });
+          }
+        }
+        wx.hideLoading();
+        
         this.setData({
           truckPhotos: [...this.data.truckPhotos, ...newPhotos].slice(0, this.data.MAX_PHOTOS)
         });
@@ -545,7 +851,7 @@ Page({
         wx.showLoading({ title: '清除旧记录...', mask: true });
 
         wx.request({
-          url: `${BASE_URL}/api/mini/logistics/waybills/${this.data.waybill_no}/stops/${node.stop_seq}/evidences`,
+          url: `${BASE_URL}/api/mini/logistics/waybills/${this._currentBizWaybillNo(node)}/stops/${node.stop_seq}/evidences`,
           method: 'DELETE',
           header: this._buildHeader('application/json'),
           success: (delRes) => {
@@ -618,6 +924,7 @@ Page({
 
     // 【乐观更新】界面立即切换
     const now = this._formatTime(new Date());
+    const bizWaybillNo = this._currentBizWaybillNo();
     const oldIsDeparted = this.data.isDeparted;
     const oldDepartInfo = this.data.departInfo;
     
@@ -636,19 +943,19 @@ Page({
       highAccuracyExpireTime: 3500,
       success: (loc) => {
         const locationText = `经度:${loc.longitude.toFixed(6)} 纬度:${loc.latitude.toFixed(6)}`;
-        
+        const batchNo = (bizWaybillNo && bizWaybillNo.startsWith('LC')) ? bizWaybillNo : (this.data.isBatchRoute ? this.data.waybill_no : '');
+
         wx.request({
           url: `${BASE_URL}/api/mini/logistics/traces`,
           method: 'POST',
           header: this._buildHeader('application/json'),
-          data: {
+          data: JSON.stringify({
             biz_type: 'waybill',
-            waybill_no: this.data.waybill_no,
-            // 车辆离仓用 'leave'，和司机端出发语义保持一致；
-            // 站点装货在 _startUploadChain 里用 'load'，两者区分
+            waybill_no: bizWaybillNo,
+            batch_no: batchNo || null,
             trace_type: 'leave',
             location_text: locationText
-          },
+          }),
           success: (res1) => {
             const b1 = res1.data;
             if (!b1 || !b1.ok) { this._departFail(oldIsDeparted, oldDepartInfo); return; }
@@ -657,12 +964,13 @@ Page({
               url: `${BASE_URL}/api/mini/logistics/evidences`,
               method: 'POST',
               header: this._buildHeader('application/json'),
-              data: { trace_id: b1.data.trace_event_id, evidence_type: 'image' },
+              data: JSON.stringify({ trace_id: b1.data.trace_event_id, evidence_type: 'image' }),
               success: (res2) => {
                 const b2 = res2.data;
                 if (!b2 || !b2.ok) { this._departFail(oldIsDeparted, oldDepartInfo); return; }
 
-                this._uploadTruckPhotosSequentially(b2.data.evidence_id, 0, () => {
+                // 【关键修复】逐张上传车厢照片，每张都必须新建一个 evidence，否则会互相覆盖
+                this._uploadTruckPhotosWithEvidence(b1.data.trace_event_id, 0, () => {
                   this.setData({
                     isSubmitting: false,
                     departInfo: { time: now, location: locationText }
@@ -688,9 +996,9 @@ Page({
 
   // 【新增】仓库出发状态缓存
   _syncDepartCache(isDeparted, departInfo) {
-    const waybillNo = this.data.waybill_no;
-    if (!waybillNo) return;
-    wx.setStorageSync(`wh_bill_${waybillNo}`, { isDeparted, departInfo });
+    const routeKey = this.data.routeCacheKey || this.data.waybill_no;
+    if (!routeKey) return;
+    wx.setStorageSync(this._buildBillCacheKey(routeKey), { isDeparted, departInfo });
   },
 
   _departFail(oldState, oldInfo) {
@@ -702,35 +1010,28 @@ Page({
     wx.showToast({ title: '出发同步失败，请重试', icon: 'none' });
   },
 
-  // 逐张上传车厢照片（递归方式避免并发问题）
-  _uploadTruckPhotosSequentially(evidenceId, index, onComplete) {
+  // 逐张上传车厢照片（每张独立 evidence）
+  // 重构后：通过 utils/imageUploader 上传，单张失败不阻塞后续（保留原行为：报错也跳过）
+  _uploadTruckPhotosWithEvidence(traceId, index, onComplete) {
     if (index >= this.data.truckPhotos.length) {
-      onComplete();
-      return;
+      wx.hideLoading();
+      return onComplete();
     }
 
-    const photo = this.data.truckPhotos[index];
-    wx.uploadFile({
-      url: `${BASE_URL}/api/mini/logistics/evidences/${evidenceId}/images`,
-      filePath: photo.path,
-      name: 'file',
-      header: this._buildHeader(),
-      success: (res) => {
-        let body; try { body = JSON.parse(res.data); } catch(e) { body = null; }
-        if (body && body.ok) {
-          console.log(`[仓库端] 车厢照片 ${index + 1}/${this.data.truckPhotos.length} 上传成功`);
-          // 标记为已上传
-          const photos = [...this.data.truckPhotos];
-          photos[index].uploaded = true;
-          this.setData({ truckPhotos: photos });
-        }
-        // 继续下一张
-        this._uploadTruckPhotosSequentially(evidenceId, index + 1, onComplete);
-      },
-      fail: () => {
-        console.error(`[仓库端] 车厢照片 ${index + 1} 上传失败，跳过`);
-        this._uploadTruckPhotosSequentially(evidenceId, index + 1, onComplete);
-      }
+    wx.showLoading({ title: `全车证据(${index+1}/${this.data.truckPhotos.length})`, mask: true });
+    uploadOnePhoto({
+      traceEventId: traceId,
+      filePath: this.data.truckPhotos[index].path,
+      getHeader: this._buildHeader.bind(this),
+      uploadRole: 'warehouse'
+    }).then(() => {
+      const photos = [...this.data.truckPhotos];
+      photos[index].uploaded = true;
+      this.setData({ truckPhotos: photos });
+      this._uploadTruckPhotosWithEvidence(traceId, index + 1, onComplete);
+    }).catch(() => {
+      // 单张失败不阻塞后续（与原行为一致）
+      this._uploadTruckPhotosWithEvidence(traceId, index + 1, onComplete);
     });
   },
 

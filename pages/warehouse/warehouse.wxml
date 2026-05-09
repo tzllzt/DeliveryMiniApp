@@ -1,11 +1,19 @@
 <view class="page-container">
   <view class="top-bg warehouse-bg"></view>
 
+  <view class="page-brand">
+    <image class="page-brand-logo" src="/assets/qisuda-avatar.png" mode="aspectFill"></image>
+    <view class="page-brand-text">
+      <text class="page-brand-title">齐速达智链</text>
+      <text class="page-brand-sub">仓库装车台</text>
+    </view>
+  </view>
+
   <!-- 搜索栏 -->
   <view class="search-header">
     <view class="search-box">
       <icon class="search-icon" type="search" size="16" color="#999"></icon>
-      <input class="search-input" placeholder="扫码或输入运单号" value="{{searchWaybillNo}}" bindinput="onInputWaybill" />
+      <input class="search-input" placeholder="输入批次号/运单号" value="{{searchWaybillNo}}" bindinput="onInputWaybill" />
       <icon type="clear" size="18" color="#ccc" class="clear-input-icon" wx:if="{{searchWaybillNo}}" bindtap="clearInput"></icon>
       <view class="scan-btn" bindtap="scanCode">
         <view class="scan-icon-svg"></view>
@@ -21,7 +29,7 @@
         <text class="return-icon">‹</text> 返回首页
       </view>
       <view class="refresh-btn" bindtap="refreshData">
-        🔄 刷新
+        刷新
       </view>
     </view>
 
@@ -50,7 +58,7 @@
         </view>
         <view class="stop-info">
           <text class="stop-name">{{item.store_name}}</text>
-          <text class="stop-goods">{{(item.goods_info && item.goods_info !== 'false') ? item.goods_info : '📦 货物信息待核实'}}</text>
+          <text class="stop-goods">{{(item.goods_info && item.goods_info !== 'false') ? item.goods_info : '货物信息待核实'}}</text>
         </view>
         <view class="stop-status-tag">
           <text wx:if="{{item.status === 'COMPLETED'}}">已装货</text>
@@ -62,7 +70,7 @@
 
     <!-- 当前站点装货操作区（仅未全部完成时显示） -->
     <view class="action-card" wx:if="{{!allStopsConfirmed && displayNode.status === 'CURRENT'}}">
-      <view class="action-title">📦 装货确认：{{displayNode.store_name}}</view>
+      <view class="action-title">装货确认：{{displayNode.store_name}}</view>
       <view class="action-subtitle">货物：{{displayNode.goods_info}}</view>
 
       <!-- 多张拍照区 -->
@@ -92,7 +100,7 @@
 
     <!-- 已完成站点回看卡（任何时候点击已完成站点都能看到） -->
     <view class="action-card" wx:if="{{displayNode.status === 'COMPLETED'}}">
-      <view class="action-title">✅ 已装货：{{displayNode.store_name}}</view>
+      <view class="action-title">已装货：{{displayNode.store_name}}</view>
       <view class="action-subtitle">货物：{{displayNode.goods_info}}</view>
       <view class="photo-area">
         <block wx:if="{{displayNode.displayImages && displayNode.displayImages.length > 0}}">
@@ -103,23 +111,23 @@
               </view>
             </view>
           </scroll-view>
-          <view class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">📸 {{displayNode.photoTime}} · 共 {{displayNode.displayImages.length}} 张</view>
+          <view class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">{{displayNode.photoTime}} · 共 {{displayNode.displayImages.length}} 张</view>
         </block>
         <block wx:elif="{{displayNode.photo}}">
           <image src="{{displayNode.photo}}" mode="aspectFill" class="stop-photo" bindtap="onPreviewStopPhoto" />
-          <view class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">📸 {{displayNode.photoTime}}</view>
+          <view class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">{{displayNode.photoTime}}</view>
         </block>
         <view wx:else class="photo-trigger locked">
           <text class="photo-hint">暂无照片数据</text>
         </view>
       </view>
-      <button class="confirm-btn reupload-btn" bindtap="onReuploadStopPhoto" disabled="{{isSubmitting}}">📷 重新上传装货照片</button>
+      <button class="confirm-btn reupload-btn" bindtap="onReuploadStopPhoto" disabled="{{isSubmitting}}">重新上传装货照片</button>
     </view>
 
     <!-- 所有站点装完后：车厢照片 + 出发 -->
     <block wx:if="{{allStopsConfirmed && !isDeparted}}">
       <view class="action-card depart-card">
-        <view class="action-title">🚛 车厢全貌拍照</view>
+        <view class="action-title">车厢全貌拍照</view>
         <view class="action-subtitle">装车完毕，请拍摄车厢整体照片（最多{{MAX_PHOTOS}}张）</view>
 
         <!-- 照片网格 + swiper -->
@@ -147,7 +155,7 @@
         </view>
 
         <button class="confirm-btn depart-btn" disabled="{{truckPhotos.length === 0 || isSubmitting}}" bindtap="confirmDepart">
-          🚀 确认已出发
+          确认已出发
         </button>
       </view>
     </block>
@@ -155,11 +163,11 @@
     <!-- 已出发 -->
     <block wx:if="{{isDeparted}}">
       <view class="action-card departed-card">
-        <view class="departed-icon">✅</view>
+        <view class="departed-icon"></view>
         <view class="departed-title">车辆已出发</view>
         <view class="departed-info" wx:if="{{departInfo}}">
-          <view class="departed-row">🕐 出发时间：{{departInfo.time}}</view>
-          <view class="departed-row">📍 出发地点：{{departInfo.location}}</view>
+          <view class="departed-row">出发时间：{{departInfo.time}}</view>
+          <view class="departed-row">出发地点：{{departInfo.location}}</view>
         </view>
         <view class="departed-hint">司机端已同步，等待司机接车配送</view>
       </view>
@@ -167,12 +175,13 @@
   </block>
 
   <!-- 空状态 -->
-  <view class="empty-state" wx:else>
-    <text class="empty-text">📦 扫码或输入运单号获取装车任务</text>
-
+  <view class="empty-state {{historyList.length === 0 ? 'empty-state-hidden' : ''}}" wx:else>
     <view class="history-section" wx:if="{{historyList.length > 0}}">
       <view class="history-header">
         <text class="history-title">历史任务</text>
+        <view class="history-clear" bindtap="onClearHistory">
+          <icon type="clear" size="14" color="#ccc" style="margin-right: 6rpx;" /> 清空
+        </view>
       </view>
       <view class="history-tags">
         <view class="history-tag" wx:for="{{historyList}}" wx:key="*this" bindtap="onSelectHistory" data-waybill="{{item}}">{{item}}</view>

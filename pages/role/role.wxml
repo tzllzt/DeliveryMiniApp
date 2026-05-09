@@ -3,33 +3,70 @@
   
   <view class="role-content">
     <view class="brand-area">
-      <view class="brand-icon">🚛</view>
-      <text class="brand-title">物流留痕系统</text>
-      <text class="brand-sub">请选择您的角色</text>
+      <view class="brand-card">
+        <image class="brand-logo" src="/assets/qisuda-avatar.png" mode="aspectFill"></image>
+        <view class="brand-text">
+          <text class="brand-title">齐速达智链</text>
+          <text class="brand-sub">物流作业协同平台</text>
+        </view>
+      </view>
+      <text class="brand-caption">请选择本次作业身份</text>
     </view>
 
     <view class="role-cards">
       <view class="role-card driver-card" bindtap="goDriver">
-        <view class="card-emoji">🚚</view>
         <view class="card-info">
+          <text class="role-kicker">司机端</text>
           <text class="card-title">我是司机</text>
           <text class="card-desc">扫码查看路线，逐站送达打卡</text>
         </view>
-        <view class="card-arrow">›</view>
+        <view class="card-arrow"><text>进入</text></view>
       </view>
 
       <view class="role-card warehouse-card" bindtap="goWarehouse">
-        <view class="card-emoji">📦</view>
         <view class="card-info">
+          <text class="role-kicker">仓库端</text>
           <text class="card-title">我是仓库装车员</text>
           <text class="card-desc">扫码获取任务，装车拍照发车</text>
         </view>
-        <view class="card-arrow">›</view>
+        <view class="card-arrow"><text>进入</text></view>
+      </view>
+      
+      <!-- 管理员端入口 -->
+      <view class="role-card admin-card" bindtap="goAdmin">
+        <view class="card-info">
+          <text class="role-kicker">管理端</text>
+          <text class="card-title">我是管理员</text>
+          <text class="card-desc">上传 Excel 运单数据，同步后台任务</text>
+        </view>
+        <view class="card-arrow"><text>进入</text></view>
       </view>
     </view>
 
     <view class="role-footer">
       <text class="footer-text">Powered by 天枢物流 · Odoo19</text>
+    </view>
+  </view>
+
+  <!-- 管理员密码弹窗 -->
+  <view class="admin-modal-mask" wx:if="{{showAdminModal}}" bindtap="closeAdminModal"></view>
+  <view class="admin-modal" wx:if="{{showAdminModal}}">
+    <view class="modal-title">身份验证</view>
+    <view class="modal-input-box">
+      <input 
+        class="modal-input" 
+        password="true" 
+        type="number" 
+        placeholder="请输入管理员密码" 
+        focus="{{showAdminModal}}" 
+        maxlength="12" 
+        bindinput="onAdminPwdInput"
+        bindconfirm="onAdminVerify"
+      />
+    </view>
+    <view class="modal-btns">
+      <view class="modal-btn modal-cancel" bindtap="closeAdminModal">取消</view>
+      <view class="modal-btn modal-confirm" bindtap="onAdminVerify">确认</view>
     </view>
   </view>
 </view>

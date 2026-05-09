@@ -1,9 +1,8 @@
 // pages/index/index.js
 // ==================== 服务器配置 ====================
-const BASE_URL = 'http://8.166.131.218';
-const DB_NAME  = 'logistics_trace_real';
-const LOGIN_EMAIL    = 'feat_admin_0413@example.com';
-const LOGIN_PASSWORD = 'Temp123456';
+const { BASE_URL, DB_NAME, LOGIN_EMAIL, LOGIN_PASSWORD, ACCOUNT_LABEL } = require('../../utils/config');
+const { uploadPhotos, uploadOnePhoto, ensureCapability, _resetCapability } = require('../../utils/imageUploader');
+console.log('[启动] 使用账号：', ACCOUNT_LABEL, '/', LOGIN_EMAIL);
 
 // 高德地图 POI 搜索（免费 5000 次/天）
 // 申请地址：https://lbs.amap.com → 控制台 → 应用管理 → 创建应用 → 添加 Key → 服务平台选「Web服务」
@@ -11,6 +10,7 @@ const AMAP_KEY = '524666419272fbd772c2ba6391f15188';
 
 Page({
   data: {
+    isAdmin: false, 
     historyList: [],
     searchWaybillNo: "", 
     waybill_no: "", 
@@ -28,12 +28,29 @@ Page({
     navResults: [],
     navLoading: false,
 
+    // 批次相关
+    showBatchSheet: false,
+    batchList: [],
+
     // 路线缩略地图
     showRouteMap: false,
+    showMapText: true,       // 控制是否显示地图上的完整地址名称
     mapMarkers: [],
     mapPolyline: [],
     mapCenterLat: 23.1,
     mapCenterLng: 113.3,
+    routeTotalDistance: '',  // 总驾车距离
+    routeTotalDuration: '',  // 总预计时间
+    routeSegments: [],       // 每段距离 [{from, to, distText, durText}]
+
+    // 司机当前位置 + 到目标站点的实时距离
+    driverLat: null,
+    driverLng: null,
+    driverLocReady: false,     // 是否已成功获取司机位置
+    driverToTargetDist: '',    // 司机 → 当前目标站 的驾车距离文本
+    driverToTargetDur: '',     // 司机 → 当前目标站 的预计时间文本
+    driverToTargetName: '',    // 当前目标站名称
+    driverLocRefreshing: false,// 刷新位置中
 
     // 【D5 新增】回仓交接专用状态机
     returnStage: 'pending', // 'pending' | 'gps_done' | 'photo_ready' | 'completed'
@@ -49,11 +66,310 @@ Page({
 
   _sessionId: '', // Odoo 会话 Cookie
   _imgCache: {},  // 服务器图片 URL → 本地临时路径缓存
+  _drivingRouteCache: {},  // 驾车距离缓存 { waybillNo: { segments, roadPoints } }
+  _routeReqId: 0, // 查询序号：避免重复请求时旧请求弹错提示
 
-  onLoad() {
+  onLoad(options) {
+    if (options && options.role === 'admin') this.setData({ isAdmin: true });
     const historyList = wx.getStorageSync('search_history') || [];
     this.setData({ historyList });
     this._loginOdoo(); // 启动时自动登录后端
+    this._fetchDriverLocation(true); // 静默获取司机当前位置
+  },
+
+  /** ==================== 管理员专用：Excel 导入功能 ==================== **/
+  
+  onAdminUpload() {
+    console.log('[管理员] 触发上传流程');
+    wx.chooseMessageFile({
+      count: 1,
+      type: 'file',
+      extension: ['xlsx', 'xlsm'],
+      success: (res) => {
+        const file = res.tempFiles[0];
+        console.log('[管理员] 已选择文件:', file.name);
+        wx.showModal({
+          title: '确认上传',
+          content: `将上传并解析：${file.name}\n支持标准模板和拿货单原表，重传同一批次会覆盖旧站点并尽量沿用原 YD 编号。`,
+          success: (confirmRes) => {
+            if (!confirmRes.confirm) return;
+            this._uploadExcelToOdoo(file);
+          }
+        });
+      }
+    });
+  },
+
+  _uploadExcelToOdoo(file, retryLeft = 1) {
+    wx.showLoading({ title: '解压读取中...', mask: true });
+    const fs = wx.getFileSystemManager();
+    const unzipPath = `${wx.env.USER_DATA_PATH}/unzipped_excel_${Date.now()}`;
+    
+    fs.unzip({
+      zipFilePath: file.path,
+      targetPath: unzipPath,
+      success: (res) => {
+        try {
+          let sharedStrings = [];
+          try {
+            let ssXml = fs.readFileSync(`${unzipPath}/xl/sharedStrings.xml`, 'utf8');
+            let siMatches = ssXml.match(/<si.*?>([\s\S]*?)<\/si>/g) || [];
+            sharedStrings = siMatches.map(si => {
+              let tMatches = si.match(/<t[^>]*>([\s\S]*?)<\/t>/g) || [];
+              return tMatches.map(t => t.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#10;/g, '\n')).join('');
+            });
+          } catch(e) { }
+
+          let sheetXml = fs.readFileSync(`${unzipPath}/xl/worksheets/sheet1.xml`, 'utf8');
+          let rows = [];
+          
+          let rowMatches = sheetXml.match(/<row.*?>([\s\S]*?)<\/row>/g) || [];
+          rowMatches.forEach(r => {
+            let cells = [];
+            let cMatches = r.match(/<c r="([A-Z]+)\d+"[^>]*>([\s\S]*?)<\/c>/g) || [];
+            cMatches.forEach(c => {
+              let colStrMatch = c.match(/r="([A-Z]+)\d+"/);
+              if (!colStrMatch) return;
+              let colStr = colStrMatch[1];
+              let colIdx = 0;
+              for(let i=0; i<colStr.length; ++i) {
+                colIdx = colIdx * 26 + (colStr.charCodeAt(i) - 64);
+              }
+              colIdx--;
+              
+              let vMatch = c.match(/<v>([\s\S]*?)<\/v>/);
+              let val = vMatch ? vMatch[1] : '';
+              if(c.includes('t="s"')) {
+                val = sharedStrings[parseInt(val)] || '';
+              } else if(c.includes('t="inlineStr"')) {
+                let isMatch = c.match(/<t[^>]*>([\s\S]*?)<\/t>/);
+                val = isMatch ? isMatch[1].replace(/<[^>]+>/g, '') : '';
+              } else if(c.includes('t="e"')) {
+                val = '';
+              }
+              cells[colIdx] = val;
+            });
+            for (let i = 0; i < cells.length; i++) {
+              if (cells[i] === undefined) cells[i] = '';
+            }
+            rows.push(cells);
+          });
+          
+          try { fs.rmdirSync(unzipPath, true); } catch(e){}
+          this._processAndSyncData(rows);
+        } catch(e) {
+          console.error(e);
+          wx.hideLoading();
+          wx.showModal({title: '解析失败', content: '无法读取文件内容，请确保为标准xlsx文件', showCancel: false});
+        }
+      },
+      fail: (err) => {
+        console.error("解压失败", err);
+        wx.hideLoading();
+        wx.showModal({title: '解析不支持', content: '不支持当前文件格式，请确保上传标准 .xlsx 文件', showCancel: false});
+      }
+    });
+  },
+
+  async _processAndSyncData(rows) {
+    wx.showLoading({ title: '处理数据中...', mask: true });
+    try {
+      const { processExcelData } = require('../../utils/excel-processor.js');
+      
+      let flat = rows.map(r=>r.join('|')).join('\n');
+      let batchMatch = flat.match(/[LP]C\d{13,14}/);
+      let batchNo = batchMatch ? batchMatch[0] : "";
+      let dateMatch = batchNo.match(/[LP]C(\d{8})/);
+      let dateStr = dateMatch ? dateMatch[1] : new Date().toISOString().slice(0,10).replace(/-/g, '');
+      
+      let maxIdx = await this._getMaxWaybillSequence(dateStr, batchNo);
+      let result = processExcelData(rows, maxIdx);
+      
+      if(!result || result.count === 0) throw "解析后内容为空，找不到货品数据";
+
+      wx.showLoading({ title: '同步到 Odoo...', mask: true });
+      await this._syncToOdooBatch(result);
+      wx.hideLoading();
+      
+      wx.showModal({
+        title: '上传成功',
+        content: `批次: ${result.batchNo}\n共解析 ${result.count} 个站点记录\n已成功同步后台！`,
+        showCancel: false,
+        success: () => {
+          if (result.batchNo) {
+            this.setData({ searchWaybillNo: result.batchNo });
+            this.fetchRouteData(result.batchNo);
+          }
+        }
+      });
+    } catch(e) {
+      console.error("同步过程中发生错误:", e);
+      let errMsg = String(e.message || e);
+      if (e && e.data && e.data.message) {
+        errMsg = e.data.message;
+      } else if (typeof e === 'object') {
+        try { errMsg = JSON.stringify(e); } catch(err){}
+      }
+      wx.hideLoading();
+      wx.showModal({ title: '同步失败', content: errMsg, showCancel: false });
+    }
+  },
+
+  async _getMaxWaybillSequence(dateStr, batchNo) {
+    try {
+      // 如果属于已有批次重传，找到该批次曾经分配过的最小号，以便完美覆盖
+      if (batchNo) {
+         const batchRecords = await this._callKw('logistics.dispatch.waybill', 'search_read', [
+            [['remark', '=like', `%批次号:${batchNo}%`]]
+         ], {
+            fields: ['name'],
+            order: 'name asc',
+            limit: 1
+         });
+         if (batchRecords && batchRecords.length > 0) {
+            let minNo = batchRecords[0].name; // e.g. YD2025010100001
+            let numStr = minNo.slice(-5);
+            return Math.max(parseInt(numStr, 10) - 1, 0); 
+         }
+      }
+
+      // 如果是全新批次查当天的全局最大流水
+      const records = await this._callKw('logistics.dispatch.waybill', 'search_read', [
+        [['name', '=like', `YD${dateStr}%`]]
+      ], {
+        fields: ['name'],
+        limit: 1,
+        order: 'name desc'
+      });
+      if(records && records.length > 0) {
+        let maxNo = records[0].name; 
+        let numStr = maxNo.slice(-5);
+        return parseInt(numStr, 10) || 0;
+      }
+      return 0;
+    } catch(e) {
+      console.warn("getMax sequence failed", e);
+      return 0;
+    }
+  },
+
+  async _syncToOdooBatch(result) {
+    let grouped = {};
+    result.items.forEach(item => {
+      if(!grouped[item.waybill_no]) grouped[item.waybill_no] = [];
+      grouped[item.waybill_no].push(item);
+    });
+
+    let batch_id = null;
+    if (result.batchNo) {
+      let existingBatch = await this._callKw("logistics.dispatch.batch", "search", [
+        [["name", "=", result.batchNo]]
+      ]);
+      if (existingBatch && existingBatch.length > 0) {
+        batch_id = existingBatch[0];
+      } else {
+        // 创建 batch 必须指定 warehouse_id
+        let warehouseIds = await this._callKw("stock.warehouse", "search", [[]], { limit: 1 });
+        let warehouse_id = (warehouseIds && warehouseIds.length > 0) ? warehouseIds[0] : 1;
+        
+        let newBatchId = await this._callKw("logistics.dispatch.batch", "create", [{
+           "name": result.batchNo,
+           "warehouse_id": warehouse_id
+        }]);
+        batch_id = typeof newBatchId === 'object' ? newBatchId[0] : newBatchId;
+      }
+    }
+
+    const waybillNames = Object.keys(grouped);
+    for (let idx = 0; idx < waybillNames.length; idx++) {
+      const waybill_name = waybillNames[idx];
+      const stops = grouped[waybill_name];
+      const existing = await this._callKw("logistics.dispatch.waybill", "search", [
+        [["name", "=", waybill_name]]
+      ]);
+      if (existing && existing.length > 0) {
+        await this._callKw("logistics.dispatch.waybill", "unlink", [existing]);
+      }
+      
+      let delivery_date = `${result.dateStr.slice(0,4)}-${result.dateStr.slice(4,6)}-${result.dateStr.slice(6,8)}`;
+
+      let first = stops[0];
+      let store_id = await this._findOrCreateStore(first.store_name, first.address);
+      
+      let stop_ids = stops.map((s, idxStop) => {
+        let storeName = s.store_name ? s.store_name.trim() : '';
+        let address = s.address ? s.address.trim() : '';
+        let goodsInfo = s.goods_info ? s.goods_info.trim() : '';
+        return [0, 0, {
+          stop_seq: idxStop + 1,
+          store_name: storeName,
+          address: address,
+          contact_name: s.contact_name || "",
+          contact_phone: s.contact_phone || "",
+          lat: s.lat ? parseFloat(s.lat) || 0 : 0,
+          lng: s.lng ? parseFloat(s.lng) || 0 : 0,
+          goods_info: goodsInfo
+        }];
+      });
+
+      let data = {
+        name: waybill_name,
+        waybill_no: waybill_name,
+        delivery_date: delivery_date,
+        remark: result.batchNo ? `批次号:${result.batchNo}` : "",
+        stop_ids: stop_ids,
+        store_id: store_id,
+        route_seq: idx + 1
+      };
+      if (batch_id) data.batch_id = batch_id;
+      
+      await this._callKw("logistics.dispatch.waybill", "create", [data]);
+
+      await new Promise((resolve, reject) => {
+        let stops_payload = stops.map((s, idx) => ({
+            stop_seq: idx + 1,
+            store_name: (s.store_name || "").trim(),
+            address: (s.address || "").trim(),
+            contact_name: s.contact_name || "",
+            contact_phone: s.contact_phone || "",
+            lat: s.lat ? parseFloat(s.lat) || 0 : 0,
+            lng: s.lng ? parseFloat(s.lng) || 0 : 0,
+            goods_info: (s.goods_info || "").trim()
+        }));
+        
+        wx.request({
+            url: `${BASE_URL}/api/mini/logistics/waybills/${waybill_name}/stops`,
+            data: {
+                batch_no: result.batchNo || "",
+                driver_name: "",
+                vehicle_no: "",
+                stops: stops_payload
+            },
+            method: "POST",
+            header: this._buildHeader("application/json"),
+            success: (res) => {
+                if (res.data && res.data.ok) resolve();
+                else reject("Trace table sync failed: " + (res.data ? res.data.message : ""));
+            },
+            fail: reject
+        });
+      });
+    }
+  },
+
+  async _findOrCreateStore(name, address) {
+      if (!name) name = "未知门店";
+      let existing = await this._callKw("res.partner", "search", [
+          ["&", ["name", "=", name], ["is_logistics_store", "=", true]]
+      ]);
+      if (existing && existing.length > 0) return existing[0];
+      
+      let newId = await this._callKw("res.partner", "create", [{
+          name: name,
+          street: address || "",
+          is_logistics_store: true
+      }]);
+      return typeof newId === 'object' ? newId[0] : newId;
   },
 
   // ==================== 后端登录 ====================
@@ -85,6 +401,11 @@ Page({
           console.error('[登录] 失败:', res.data);
           wx.showToast({ title: '后端登录失败', icon: 'none' });
         }
+        // 登录成功后用带 session 的 header 重新拉 capability，覆盖启动时的匿名结果
+        if (match || (res.data && res.data.result && res.data.result.uid)) {
+          _resetCapability();
+          ensureCapability(this._buildHeader.bind(this)).then(c => console.log('[capability] 登录后重拉:', c));
+        }
       },
       fail: (err) => {
         console.error('[登录] 网络错误:', err);
@@ -99,6 +420,97 @@ Page({
     if (contentType) header['Content-Type'] = contentType;
     if (this._sessionId) header['Cookie'] = `session_id=${this._sessionId}`;
     return header;
+  },
+
+  _callKw(model, method, args = [], kwargs = {}) {
+    return new Promise((resolve, reject) => {
+      wx.request({
+        url: `${BASE_URL}/web/dataset/call_kw/${model}/${method}`,
+        method: 'POST',
+        header: this._buildHeader('application/json'),
+        data: {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model,
+            method,
+            args,
+            kwargs
+          }
+        },
+        success: (res) => {
+          const body = res.data;
+          if (body && body.result !== undefined) return resolve(body.result);
+          reject(body && body.error ? body.error : body);
+        },
+        fail: reject
+      });
+    });
+  },
+
+  _currentBizWaybillNo(nodeOverride) {
+    const node = nodeOverride || this.data.displayNode || {};
+    return node.waybill_no || this.data.waybill_no;
+  },
+
+  _fetchStopsByWaybill(waybillNo) {
+    return new Promise((resolve, reject) => {
+      wx.request({
+        url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
+        method: 'GET',
+        header: this._buildHeader(),
+        timeout: 10000,
+        success: (res) => {
+          const body = res.data;
+          if (body && body.ok && body.data) return resolve(body.data);
+          reject({ statusCode: res.statusCode, body });
+        },
+        fail: reject
+      });
+    });
+  },
+
+  _tryFetchBatchRoute(batchNo) {
+    return this._callKw(
+      'logistics.dispatch.waybill',
+      'search_read',
+      [[['batch_id.name', '=', batchNo]]],
+      { fields: ['name', 'waybill_no', 'route_seq', 'store_name'], order: 'route_seq asc, id asc' }
+    ).then((rows) => {
+      const waybills = Array.isArray(rows) ? rows.filter(r => (r.waybill_no || r.name)) : [];
+      if (!waybills.length) throw new Error('batch_not_found');
+
+      return Promise.all(
+        waybills.map(w => {
+          const bizWaybillNo = w.waybill_no || w.name;
+          return this._fetchStopsByWaybill(bizWaybillNo).then((data) => ({
+            meta: w,
+            data
+          }));
+        })
+      ).then((items) => {
+        const mergedStops = [];
+        items.forEach(({ meta, data }) => {
+          const bizWaybillNo = meta.waybill_no || meta.name;
+          (data.stops || []).forEach((stop, idx) => {
+            mergedStops.push({
+              ...stop,
+              waybill_no: bizWaybillNo,
+              batch_no: batchNo,
+              // 批次模式下强制使用“运单号_站序”作为前端节点键，避免不同运单的 stop_id 冲突
+              node_id: `${bizWaybillNo}_${stop.stop_seq || idx + 1}`
+            });
+          });
+        });
+
+        return {
+          waybill_no: batchNo,
+          batch_no: batchNo,
+          is_batch_route: true,
+          stops: mergedStops
+        };
+      });
+    });
   },
 
   // ==================== 图片下载（解决跨设备不可见问题） ====================
@@ -144,6 +556,133 @@ Page({
     });
   },
 
+  // ==================== 司机当前位置 ====================
+  /**
+   * 获取司机当前 GPS 位置
+   * @param {boolean} silent 静默模式：失败不弹 toast，仅控制台提示
+   */
+  _fetchDriverLocation(silent = false) {
+    this.setData({ driverLocRefreshing: true });
+    wx.getLocation({
+      type: 'gcj02',
+      isHighAccuracy: true,
+      success: (res) => {
+        console.log('[DriverLoc] 司机位置:', res.latitude, res.longitude);
+        this.setData({
+          driverLat: res.latitude,
+          driverLng: res.longitude,
+          driverLocReady: true,
+          driverLocRefreshing: false,
+          mapCenterLat: res.latitude,
+          mapCenterLng: res.longitude
+        });
+
+        // 触发居中到当前司机的位置
+        if (this.data.showRouteMap) {
+          const mapCtx = wx.createMapContext('routeMap', this);
+          mapCtx.moveToLocation();
+        }
+
+        // 拿到位置后立即重算到目标站的距离 + 刷新地图标记
+        this._calcDriverToTarget();
+        this._refreshMapMarkersWithDriver();
+        if (!silent) wx.showToast({ title: '地图已定位并居中', icon: 'success' });
+      },
+      fail: (err) => {
+        console.warn('[DriverLoc] 获取位置失败:', err);
+        this.setData({ driverLocRefreshing: false });
+        if (!silent) wx.showToast({ title: '无法获取位置，请开启定位权限', icon: 'none' });
+      }
+    });
+  },
+
+  // 用户手动点击刷新位置按钮
+  refreshDriverLocation() {
+    this._fetchDriverLocation(false);
+  },
+
+  /**
+   * 算"司机当前位置 → 当前目标站"的驾车距离
+   * 当前目标站 = CURRENT 状态的站，若没有（全部已送达）则无需计算
+   */
+  _calcDriverToTarget() {
+    const { driverLat, driverLng, nodes } = this.data;
+    if (!driverLat || !driverLng || !nodes || !nodes.length) return;
+    const target = nodes.find(n => n.status === 'CURRENT');
+    if (!target || !target.lat || !target.lng) {
+      // 没有当前目标（全部已完成），清空
+      this.setData({ driverToTargetDist: '', driverToTargetDur: '', driverToTargetName: '' });
+      return;
+    }
+
+    const origin = `${driverLng},${driverLat}`;
+    const dest = `${parseFloat(target.lng)},${parseFloat(target.lat)}`;
+    console.log('[DriverLoc] 司机→目标 API:', target.store_name);
+
+    wx.request({
+      url: `https://restapi.amap.com/v3/direction/driving?origin=${origin}&destination=${dest}&key=${AMAP_KEY}&extensions=base&strategy=0`,
+      success: (res) => {
+        const data = res.data;
+        if (data && data.status === '1' && data.route && data.route.paths && data.route.paths.length > 0) {
+          const path = data.route.paths[0];
+          const distM = parseInt(path.distance) || 0;
+          const durS = parseInt(path.duration) || 0;
+          this.setData({
+            driverToTargetDist: distM >= 1000 ? (distM / 1000).toFixed(1) + ' km' : distM + ' m',
+            driverToTargetDur: durS >= 3600 ? Math.floor(durS / 3600) + ' 小时 ' + Math.round((durS % 3600) / 60) + ' 分钟' : Math.round(durS / 60) + ' 分钟',
+            driverToTargetName: target.store_name || ''
+          });
+          console.log('[DriverLoc] 司机→目标:', distM, 'm', durS, 's');
+        } else {
+          console.warn('[DriverLoc] 司机→目标 API 异常:', data && data.info);
+        }
+      },
+      fail: (err) => console.error('[DriverLoc] 司机→目标 请求失败:', err)
+    });
+  },
+
+  /**
+   * 刷新地图标记：把司机位置以蓝色圆点加到现有 markers 上（或替换已有的司机标记）
+   */
+  _refreshMapMarkersWithDriver() {
+    const { driverLat, driverLng, mapMarkers } = this.data;
+    if (!driverLat || !driverLng || !mapMarkers.length) return;
+    // 移除旧司机标记（id = 9999）
+    const others = mapMarkers.filter(m => m.id !== 9999);
+    const driverMarker = {
+      id: 9999,
+      latitude: driverLat,
+      longitude: driverLng,
+      width: 1,
+      height: 1,
+      iconPath: '/assets/qisuda-avatar.png', // 用极小透明占位，避免默认红色地图 pin 抢视觉
+      label: {
+        content: '我',
+        color: '#ffffff',
+        fontSize: 12,
+        anchorX: -12,
+        anchorY: -10,
+        borderRadius: 18,
+        bgColor: '#0052d9',
+        padding: 6,
+        textAlign: 'center'
+      },
+      callout: {
+        content: '',
+        display: 'BYCLICK',
+        fontSize: 11,
+        borderRadius: 8,
+        padding: 6,
+        color: '#ffffff',
+        bgColor: '#0052d9',
+        borderColor: '#0052d9',
+        borderWidth: 1,
+        textAlign: 'center'
+      }
+    };
+    this.setData({ mapMarkers: [...others, driverMarker] });
+  },
+
   // ==================== 路线缩略地图 ====================
   _buildRouteMapData(stops) {
     const validStops = stops.filter(s => s.lat && s.lng && parseFloat(s.lat) && parseFloat(s.lng));
@@ -172,7 +711,7 @@ Page({
         },
         callout: {
           content: (s.store_name || '').slice(0, 12),
-          display: 'ALWAYS',
+          display: this.data.showMapText ? 'ALWAYS' : 'BYCLICK',
           fontSize: 11,
           borderRadius: 4,
           padding: 4,
@@ -185,15 +724,17 @@ Page({
       };
     });
 
-    // 构建路线连线
+    // 单站时无需连线；多站时才构建路线连线
     const points = validStops.map(s => ({ latitude: parseFloat(s.lat), longitude: parseFloat(s.lng) }));
-    const polyline = [{
+    const polyline = validStops.length >= 2 ? [{
       points,
       color: '#07c160',
-      width: 4,
+      width: 8,
+      borderColor: '#059F4D',
+      borderWidth: 1,
       dottedLine: false,
       arrowLine: true
-    }];
+    }] : [];
 
     // 计算地图中心点
     const lats = validStops.map(s => parseFloat(s.lat));
@@ -204,13 +745,189 @@ Page({
     return { mapMarkers: markers, mapPolyline: polyline, mapCenterLat: centerLat, mapCenterLng: centerLng, showRouteMap: true };
   },
 
+  /**
+   * 调用高德驾车路线规划 API，获取各站点间实际驾车距离/时间，以及真实道路轨迹
+   * 在 _buildRouteMapData 之后调用，异步更新地图 polyline 和距离信息
+   */
+  /**
+   * 调用高德驾车路线规划 API，获取各站点间实际驾车距离/时间和真实道路轨迹
+   * 串行 + 350ms 间隔，避免触发高德 QPS 限流；结果按运单号缓存
+   */
+  _calculateDrivingRoute(stops) {
+    const validStops = stops.filter(s => s.lat && s.lng && parseFloat(s.lat) && parseFloat(s.lng));
+    if (validStops.length < 2) {
+      console.log('[DrivingRoute] 有效站点不足 2 个，跳过');
+      return;
+    }
+
+    const waybillNo = this.data.waybill_no;
+    const currentIdx = validStops.findIndex(s => s.status === 'CURRENT');
+
+    // ---- 缓存命中：直接用上次结果，只刷新 done/current 状态 ----
+    const cached = this._drivingRouteCache[waybillNo];
+    if (cached && cached.segments.length === validStops.length - 1) {
+      console.log('[DrivingRoute] 命中缓存，跳过 API 调用');
+      const refreshed = cached.segments.map((seg, i) => ({
+        ...seg,
+        done: validStops[i + 1].status === 'COMPLETED',
+        current: (i + 1 === currentIdx)
+      }));
+      this._onDrivingRouteReady(refreshed, cached.roadPoints);
+      return;
+    }
+
+    const total = validStops.length - 1;
+    console.log('[DrivingRoute] 开始顺序计算', total, '段驾车距离（间隔 350ms）');
+
+    // 预构建每段信息
+    const tasks = [];
+    for (let i = 0; i < total; i++) {
+      tasks.push({
+        origin: `${parseFloat(validStops[i].lng)},${parseFloat(validStops[i].lat)}`,
+        dest: `${parseFloat(validStops[i + 1].lng)},${parseFloat(validStops[i + 1].lat)}`,
+        from: validStops[i].store_name || '',
+        to: validStops[i + 1].store_name || '',
+        done: validStops[i + 1].status === 'COMPLETED',
+        current: (i + 1 === currentIdx)
+      });
+    }
+
+    const segments = [];
+    const allRoadPoints = [];
+    const self = this;
+
+    const fetchOne = (idx) => {
+      if (idx >= total) {
+        // 全部完成 → 缓存 & 渲染
+        self._drivingRouteCache[waybillNo] = { segments, roadPoints: allRoadPoints };
+        self._onDrivingRouteReady(segments, allRoadPoints);
+        return;
+      }
+      const task = tasks[idx];
+      wx.request({
+        url: `https://restapi.amap.com/v3/direction/driving?origin=${task.origin}&destination=${task.dest}&key=${AMAP_KEY}&extensions=all&strategy=0`,
+        success: (res) => {
+          const data = res.data;
+          if (data && data.status === '1' && data.route && data.route.paths && data.route.paths.length > 0) {
+            const path = data.route.paths[0];
+            const distM = parseInt(path.distance) || 0;
+            const durS = parseInt(path.duration) || 0;
+            console.log(`[DrivingRoute] ${idx + 1}/${total} ${task.from}→${task.to}: ${distM}m ${durS}s`);
+            segments[idx] = {
+              from: task.from, to: task.to, distM, durS,
+              distText: distM >= 1000 ? (distM / 1000).toFixed(1) + ' km' : distM + ' m',
+              durText: durS >= 3600 ? Math.floor(durS / 3600) + 'h' + Math.round((durS % 3600) / 60) + 'min' : Math.round(durS / 60) + ' min',
+              done: task.done, current: task.current
+            };
+            const roadPoints = [];
+            (path.steps || []).forEach(step => {
+              if (step.polyline) {
+                step.polyline.split(';').forEach(p => {
+                  const [lng, lat] = p.split(',');
+                  if (lng && lat) roadPoints.push({ longitude: parseFloat(lng), latitude: parseFloat(lat) });
+                });
+              }
+            });
+            allRoadPoints[idx] = roadPoints;
+          } else {
+            console.warn(`[DrivingRoute] ${idx + 1}/${total} 异常:`, data && data.info);
+            segments[idx] = { from: task.from, to: task.to, distText: '--', durText: '--', distM: 0, durS: 0, done: task.done, current: task.current };
+            allRoadPoints[idx] = [];
+          }
+        },
+        fail: (err) => {
+          console.error(`[DrivingRoute] ${idx + 1}/${total} 失败:`, err);
+          segments[idx] = { from: task.from, to: task.to, distText: '--', durText: '--', distM: 0, durS: 0, done: task.done, current: task.current };
+          allRoadPoints[idx] = [];
+        },
+        complete: () => {
+          // 等 350ms 再发下一个，严格控制 QPS
+          setTimeout(() => fetchOne(idx + 1), 350);
+        }
+      });
+    };
+
+    fetchOne(0);
+  },
+
+  /** 所有段驾车路线全部返回后，汇总并更新 UI */
+  _onDrivingRouteReady(segments, allRoadPoints) {
+    // 汇总全部段的距离和时间（不分已完成/未完成，展示完整路线的总计）
+    let totalDist = 0, totalDur = 0;
+    segments.forEach(seg => {
+      totalDist += seg.distM || 0;
+      totalDur += seg.durS || 0;
+    });
+
+    // 如果所有段都返回 0 或失败，说明 API 不可用或坐标有问题
+    if (totalDist === 0) {
+      console.warn('[DrivingRoute] 所有段距离为 0，可能 API 无法计算或坐标异常');
+      this.setData({ routeTotalDistance: '', routeTotalDuration: '', routeSegments: [] });
+      return;
+    }
+
+    const totalDistText = totalDist >= 1000 ? (totalDist / 1000).toFixed(1) + ' km' : totalDist + ' m';
+    const totalDurText = totalDur >= 3600
+      ? Math.floor(totalDur / 3600) + ' 小时 ' + Math.round((totalDur % 3600) / 60) + ' 分钟'
+      : Math.round(totalDur / 60) + ' 分钟';
+
+    console.log('[DrivingRoute] 总计:', totalDistText, totalDurText);
+
+    // 拼接全部真实道路轨迹
+    let mergedPoints = [];
+    allRoadPoints.forEach(pts => {
+      if (pts && pts.length) mergedPoints = mergedPoints.concat(pts);
+    });
+
+    const updateData = {
+      routeTotalDistance: totalDistText,
+      routeTotalDuration: totalDurText,
+      routeSegments: segments
+    };
+
+    // 用真实道路轨迹替换直线连线
+    if (mergedPoints.length > 1) {
+      updateData.mapPolyline = [{
+        points: mergedPoints,
+        color: '#07c160',
+        width: 8,
+        borderColor: '#059F4D',
+        borderWidth: 1,
+        dottedLine: false,
+        arrowLine: true
+      }];
+    }
+
+    this.setData(updateData);
+  },
+
+  // 切换地图上方门店名称显示/隐藏
+  toggleMapText() {
+    const newVal = !this.data.showMapText;
+    this.setData({ showMapText: newVal });
+    this._updateMarkerTextVisibility();
+  },
+
+  _updateMarkerTextVisibility() {
+    const { mapMarkers, showMapText } = this.data;
+    const newMarkers = mapMarkers.map(m => {
+      // 司机节点的 ID 为 9999 定位标不隐藏文字
+      if (m.id !== 9999 && m.callout) {
+        m.callout.display = showMapText ? 'ALWAYS' : 'BYCLICK';
+      }
+      return m;
+    });
+    this.setData({ mapMarkers: newMarkers });
+  },
+
   toggleRouteMap() {
     this.setData({ showRouteMap: !this.data.showRouteMap });
   },
 
-  // 点击地图上的标记 → 切换到对应站点
+  // 点击地图上的标记 → 切换到对应站点（忽略司机位置标记 id=9999）
   onMapMarkerTap(e) {
     const idx = e.markerId;
+    if (idx === 9999) return; // 司机标记不触发切站
     const validStops = this.data.nodes.filter(s => s.lat && s.lng && parseFloat(s.lat) && parseFloat(s.lng));
     const node = validStops[idx];
     if (node) {
@@ -244,6 +961,17 @@ Page({
       isSubmitting: false,
       // D2: 补清搜索单号
       searchWaybillNo: "",
+      // 重置路线距离数据
+      routeTotalDistance: '',
+      routeTotalDuration: '',
+      routeSegments: [],
+      mapMarkers: [],
+      mapPolyline: [],
+      showRouteMap: false,
+      // 重置司机→目标距离（保留 driverLat/Lng 免得重新授权）
+      driverToTargetDist: '',
+      driverToTargetDur: '',
+      driverToTargetName: '',
       // D5: 重置回仓状态
       returnStage: 'pending',
       returnTime: '',
@@ -267,10 +995,12 @@ Page({
 
   // 【新增】真实获取路线数据接口
   fetchRouteData(waybillNo) {
+    const reqId = ++this._routeReqId;
     // 先把登录态等待抽成 Promise，保证 showLoading/hideLoading 严格一一对应
     this._ensureLoggedIn()
-      .then(() => this._doFetchRoute(waybillNo))
+      .then(() => this._doFetchRoute(waybillNo, reqId))
       .catch((msg) => {
+        if (reqId !== this._routeReqId) return;
         wx.showToast({ title: msg || '连接失败', icon: 'none' });
       });
   },
@@ -294,14 +1024,19 @@ Page({
     });
   },
 
-  _doFetchRoute(waybillNo) {
+  _doFetchRoute(waybillNo, reqId) {
+    // 【关键修复】发起新搜索或货单同步前，必须清空临时照片缓存，防止图片串流
+    this.setData({ 
+      tempImages: [] 
+    });
     wx.showLoading({ title: '正在同步货单...', mask: true });
     wx.request({
-      url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops`,
+      url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
       method: 'GET',
       header: this._buildHeader(),
       timeout: 10000, // 10 秒硬超时，避免无限转圈
       success: (res) => {
+        if (reqId !== this._routeReqId) return;
         wx.hideLoading(); // 成功到达网络层即释放遮罩，modal/toast 不会被 mask 挡住
         const body = res.data;
         const statusCode = res.statusCode;
@@ -311,25 +1046,38 @@ Page({
           this.processBackendData(body.data, cachedProgress);
           this._pushHistory(waybillNo);
         } else if (statusCode === 404) {
-          // 后端 /stops 查的是"运单站点表 waybill_stop"，而不是"留痕事件 trace_event"。
-          // 两张表完全独立，光在 Trace Events 里建留痕事件不会让这里出结果。
-          wx.showModal({
-            title: `运单 ${waybillNo} 未找到站点`,
-            content: '后端站点主数据表 (waybill_stop) 中没有该运单。\n\n请先在 Odoo 的【Waybill Stops】菜单里为该运单创建站点（店名/地址/坐标/联系人），或通过 POST /api/mini/logistics/waybills/<no>/stops 批量导入后再查询。',
-            showCancel: false,
-            confirmText: '知道了'
-          });
+          this._tryFetchBatchRoute(waybillNo)
+            .then((batchData) => {
+              if (reqId !== this._routeReqId) return;
+              const cachedProgress = wx.getStorageSync(`progress_${waybillNo}`) || {};
+              this.processBackendData(batchData, cachedProgress);
+              this._pushHistory(waybillNo);
+            })
+            .catch(() => {
+              if (reqId !== this._routeReqId) return;
+              // 后端 /stops 查的是"运单站点表 waybill_stop"，而不是"留痕事件 trace_event"。
+              // 两张表完全独立，光在 Trace Events 里建留痕事件不会让这里出结果。
+              wx.showModal({
+                title: `单号 ${waybillNo} 未找到站点`,
+                content: '未找到对应运单；若输入的是批次号，也未找到该批次下的运单站点。\n\n请先在 Odoo 的运单/停靠点主数据表中确认已导入完成后再查询。',
+                showCancel: false,
+                confirmText: '知道了'
+              });
+            });
         } else if (statusCode === 401 || statusCode === 403) {
+          if (reqId !== this._routeReqId) return;
           this.setData({ isLoggedIn: false });
           this._sessionId = '';
           this._loginOdoo();
           wx.showToast({ title: '登录已失效，请重试', icon: 'none' });
         } else {
+          if (reqId !== this._routeReqId) return;
           const msg = (body && body.message) ? body.message : `获取失败 (${statusCode || '未知'})`;
           wx.showToast({ title: msg, icon: 'none' });
         }
       },
       fail: (err) => {
+        if (reqId !== this._routeReqId) return;
         wx.hideLoading();
         const isTimeout = err && /timeout/i.test(err.errMsg || '');
         wx.showToast({ title: isTimeout ? '请求超时，请检查网络' : '网络请求失败', icon: 'none' });
@@ -350,33 +1098,53 @@ Page({
   // 处理后端返回的数据，映射到小程序状态机（地理围栏加固版）
   processBackendData(data, cachedProgress = {}) {
     const waybillNo = data.waybill_no;
+    // 批次模式判断：优先看后端字段，兜底看单号前缀（LC/PC= 批次号，YD= 子运单号）
+    const isBatchRoute = !!data.is_batch_route
+      || /^[LP]C/i.test(waybillNo)
+      || /^[LP]C/i.test(this.data.searchWaybillNo);
     const rawStopsAll = data.stops || [];
 
-    // 0. 【幽灵站过滤】后端 /stops 当前会把 trace_events 里带 GPS 的事件
-    // （出发/到达/签收的定位文本）误当成"新站点"吐回，名字形如
-    // "经度:113.810900 纬度:23.260930"。这类不是真实门店，直接剔除，
-    // 等调度模块补好 waybill_stops 主数据表后此段可删。
-    const PHANTOM_NAME_REGEX = /^\s*(经度|纬度|坐标点站|lng|lat)/i;
+    // 0. 名字兼容策略：防止 Excel 漏传店名或店名直接是经纬度导致被过滤
     const rawStops = rawStopsAll.filter(stop => {
       const name = (stop.store_name || '').trim();
-      if (!name) return false;
-      return !PHANTOM_NAME_REGEX.test(name);
+      if (!name) stop.store_name = `坐标点站`;
+      return true;
     });
 
-    // 1. 【地理围栏判重】合并 100 米以内的相近站点（解决影子站点问题）
-    const cleanStops = [];
-    const EPSILON = 0.001; // 经纬度差 0.001 约 100-110 米
-
-    rawStops.forEach(newStop => {
-      const isDuplicate = cleanStops.some(existing => {
-        const dLat = Math.abs(parseFloat(existing.lat) - parseFloat(newStop.lat));
-        const dLng = Math.abs(parseFloat(existing.lng) - parseFloat(newStop.lng));
-        const sameName = (existing.store_name || '').trim() === (newStop.store_name || '').trim();
-        // 如果经纬度极近，或者名字完全一样，则判定为同一个站
-        return (dLat < EPSILON && dLng < EPSILON) || sameName;
+    // 1. 【有条件去重】只有批次模式（搜批次号 LC...）才合并同名门店。
+    // 批次模式下，同一个店有多个不同运单要送，合并后司机一次打卡，底层自动多发 trace。
+    // 普通单运单查询（搜 YD...）绝对不合并，每个站点独立打卡，避免图片串联 Bug。
+    let cleanStops;
+    if (isBatchRoute) {
+      cleanStops = [];
+      rawStops.forEach(newStop => {
+        const name = (newStop.store_name || '').trim();
+        const existing = cleanStops.find(e => (e.store_name || '').trim() === name);
+        if (existing) {
+          existing._merged_count = (existing._merged_count || 1) + 1;
+          existing._merged_waybills = existing._merged_waybills || [existing.waybill_no];
+          if (!existing._merged_waybills.includes(newStop.waybill_no)) {
+            existing._merged_waybills.push(newStop.waybill_no);
+          }
+        } else {
+          newStop._merged_count = 1;
+          newStop._merged_waybills = [newStop.waybill_no || waybillNo];
+          cleanStops.push(newStop);
+        }
       });
-      if (!isDuplicate) cleanStops.push(newStop);
-    });
+      cleanStops.forEach(s => {
+        if (s._merged_count > 1) {
+          s.store_name = `${s.store_name} (含${s._merged_count}单)`;
+        }
+      });
+    } else {
+      // 普通运单：直接原样使用，不做任何合并
+      cleanStops = rawStops.map(s => ({
+        ...s,
+        _merged_count: 1,
+        _merged_waybills: [s.waybill_no || waybillNo]
+      }));
+    }
 
     // 2. 基础映射：映射到小程序内部状态
     let processStops = cleanStops.map((stop, idx) => {
@@ -384,9 +1152,12 @@ Page({
       let action_state = 'WAIT_DEPART';
 
       const backendStatus = String(stop.status).toUpperCase();
-      const nodeCache = (cachedProgress && cachedProgress[stop.node_id || idx]) || {};
+      const definitiveNodeId = (stop.node_id || idx) + '_driver';
+      const nodeCache = (cachedProgress && cachedProgress[definitiveNodeId]) || {};
+      const cacheCompleted = !isBatchRoute && nodeCache.status === 'COMPLETED';
+      const cachedActionState = !isBatchRoute ? nodeCache.action_state : '';
 
-      if (backendStatus === 'COMPLETED' || stop.status === 'signed' || backendStatus === 'SIGNED' || nodeCache.status === 'COMPLETED') {
+      if (backendStatus === 'COMPLETED' || stop.status === 'signed' || backendStatus === 'SIGNED' || cacheCompleted) {
         status = 'COMPLETED';
         action_state = 'COMPLETED';
       } else if (backendStatus === 'LEAVED') {
@@ -397,7 +1168,7 @@ Page({
         action_state = 'WAIT_UPLOAD';
       } else if (backendStatus === 'CURRENT') {
         status = 'CURRENT';
-        action_state = nodeCache.action_state || 'WAIT_DEPART';
+        action_state = cachedActionState || 'WAIT_DEPART';
       }
       
       const originalName = stop.store_name || '';
@@ -411,17 +1182,22 @@ Page({
         if (lngMatch && latMatch) {
           lng = parseFloat(lngMatch[1]);
           lat = parseFloat(latMatch[1]);
-          displayName = `📍 坐标点站 (${idx + 1})`; 
+          displayName = `坐标点站 (${idx + 1})`; 
         }
       }
 
       // 图片恢复策略：优先后端返回 → 本地缓存 → 凭证拼接
-      // 后端 /stops 现在会返回 evidence_images 数组，所有人都能拿到
+      // 【核心修复】过滤证据图片：司机端主要展示签收过程的照片 (trace_type === 'sign')
       let restoredImages = [];
-      const serverImages = Array.isArray(stop.evidence_images) ? stop.evidence_images : [];
-      if (serverImages.length) {
+      const allServerImages = Array.isArray(stop.evidence_images) ? stop.evidence_images : [];
+      const driverImages = allServerImages.filter(img => {
+        if (img.trace_type) return img.trace_type === 'sign';
+        return img.upload_role !== 'warehouse';
+      });
+      
+      if (driverImages.length) {
         // 后端提供了图片信息；preview_url 可能是相对路径，需补全域名
-        restoredImages = serverImages.map(img => {
+        restoredImages = driverImages.map(img => {
           let url = img.preview_url || '';
           if (url && url.startsWith('/')) url = BASE_URL + url;
           return url || `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}`;
@@ -442,10 +1218,11 @@ Page({
         }
       }
       // 提取 access_keys 用于缓存和凭证显示
-      const serverKeys = serverImages.map(img => img.image_access_key).filter(Boolean);
+      const driverKeys = driverImages.map(img => img.image_access_key).filter(Boolean);
 
       return {
         ...stop,
+        display_seq: idx + 1,
         store_name: displayName,
         status,
         action_state,
@@ -453,12 +1230,13 @@ Page({
         displayImage: restoredImages[0] || '',
         remoteImageUrls: nodeCache.remoteImageUrls || [],
         remoteImageUrl: nodeCache.remoteImageUrl || '',
-        imageAccessKeys: serverKeys.length ? serverKeys : (nodeCache.imageAccessKeys || []),
-        image_access_key: (serverKeys[0] || nodeCache.image_access_key || ''),
+        imageAccessKeys: driverKeys.length ? driverKeys : (nodeCache.imageAccessKeys || []),
+        image_access_key: (driverKeys[0] || nodeCache.image_access_key || ''),
         photoTime: nodeCache.photoTime || '',
         departTime: nodeCache.departTime || '',
         arriveTime: nodeCache.arriveTime || '',
-        evidence_images: serverImages,
+        evidence_images: allServerImages,
+        driver_images: driverImages,
         lat, lng
       };
     });
@@ -503,7 +1281,7 @@ Page({
             returnTraceId: returnCache.trace_id || null,
             returnPhotoPath: returnCache.photoPath || '',
             returnPhotoPreview: returnCache.photoPreview || '',
-            returnPhotoTime: returnCache.photoTime || ''
+            returnPhotoTime: returnCache.photoTime || ' '
           });
         }
 
@@ -528,14 +1306,24 @@ Page({
     });
     // 下载当前节点的服务器图片到本地（解决跨设备白图问题）
     this._resolveNodeImages();
+    // 异步计算各站点间实际驾车距离（多站才有意义）
+    this._calculateDrivingRoute(processStops);
+    // 计算司机→当前目标站的实时距离；若司机位置还没拿到就尝试再取一次
+    if (this.data.driverLocReady) {
+      this._calcDriverToTarget();
+      this._refreshMapMarkersWithDriver();
+    } else {
+      this._fetchDriverLocation(true);
+    }
   },
 
   onSelectHistory(e) {
     const waybill = e.currentTarget.dataset.waybill;
     if (!waybill) return;
-    // 直接传值给 fetchRouteData，避免 setData 异步导致 onSearch 读到旧值
-    this.setData({ searchWaybillNo: waybill });
-    this.fetchRouteData(waybill);
+    // 点击历史记录时，重新触发统一的 API 以兼容批次号
+    this.setData({ searchWaybillNo: waybill }, () => {
+      this.onSearch();
+    });
   },
 
   onClearHistory() {
@@ -551,12 +1339,12 @@ Page({
     });
   },
 
-  // 原有 onSearch 逻辑修改，调用真实 fetch
+  // 恢复最简模式：无论是搜什么单号/批次，统统直接传给后端去渲染路线地图
   onSearch() {
     const query = this.data.searchWaybillNo.trim();
-    if (!query) return wx.showToast({ title: '请输入运单号', icon: 'none' });
+    if (!query) return wx.showToast({ title: '请输入批次号/运单号', icon: 'none' });
 
-    // 不再在此处提前写入历史记录，改由 fetchRouteData 成功回调后再写入，避免错误单号污染
+    // 直接跳进地图路线流程，后台会自适应处理批次号或运单号
     this.fetchRouteData(query);
   },
 
@@ -571,8 +1359,17 @@ Page({
   // ==================== 导航 POI 选择 ====================
   openMap() {
     const node = this.data.displayNode;
-    if (!node.lat || !node.lng) {
+    // 【关键修复】不能用 !node.lng 判断，因为 0.0 在 JS 里是 falsy，会误杀
+    const hasLat = node.lat !== null && node.lat !== undefined && node.lat !== '' && parseFloat(node.lat) !== 0;
+    const hasLng = node.lng !== null && node.lng !== undefined && node.lng !== '' && parseFloat(node.lng) !== 0;
+    if (!hasLat && !hasLng) {
       return wx.showToast({ title: '该站点暂无坐标数据', icon: 'none' });
+    }
+    if (hasLat && !hasLng) {
+      return wx.showToast({ title: '该站点缺少经度(lng)，请检查后台数据', icon: 'none' });
+    }
+    if (!hasLat && hasLng) {
+      return wx.showToast({ title: '该站点缺少纬度(lat)，请检查后台数据', icon: 'none' });
     }
 
     // 如果没配 Key，直接用原始坐标导航（降级）
@@ -722,7 +1519,7 @@ Page({
     if (!url) return wx.showToast({ title: '暂无门店指引', icon: 'none' });
 
     wx.showActionSheet({
-      itemList: ['📱 小程序内打开', '📋 复制链接'],
+      itemList: ['小程序内打开', '复制链接'],
       success: (res) => {
         if (res.tapIndex === 0) {
           const title = encodeURIComponent(`${node.store_name || '门店'}指引`);
@@ -794,7 +1591,7 @@ Page({
           header: this._buildHeader('application/json'),
           data: {
             biz_type: 'waybill',
-            waybill_no: this.data.waybill_no,
+            waybill_no: this._currentBizWaybillNo(currentNode),
             trace_type: 'leave', // 后端识别为"离开/出发"
             route_sequence: currentNode.stop_seq, // 关键：告诉后端这是哪一站的 trace
             location_text: locationText
@@ -847,7 +1644,7 @@ Page({
       header: this._buildHeader('application/json'),
       data: {
         biz_type: 'waybill',
-        waybill_no: this.data.waybill_no,
+        waybill_no: this._currentBizWaybillNo(arriveNode),
         trace_type: 'arrive',
         route_sequence: arriveNode.stop_seq,
         location_text: locationText
@@ -875,34 +1672,34 @@ Page({
     }));
   },
 
-  // 【新】内部进度备忘录同步函数
   _syncProgressCache(nodeId, actionState, stopStatus, extra = {}) {
     const waybillNo = this.data.waybill_no;
     if (!waybillNo) return;
     const key = `progress_${waybillNo}`;
     const cache = wx.getStorageSync(key) || {};
+    const definitiveNodeId = nodeId + '_driver';
 
-    cache[nodeId] = {
-      ...cache[nodeId],
+    cache[definitiveNodeId] = {
+      ...cache[definitiveNodeId],
       action_state: actionState,
-      status: stopStatus || cache[nodeId]?.status
+      status: stopStatus || cache[definitiveNodeId]?.status
     };
 
     // 注入操作时间戳
     const now = this._formatTime(new Date());
-    if (actionState === 'IN_TRANSIT') cache[nodeId].departTime = now;
-    if (actionState === 'WAIT_UPLOAD') cache[nodeId].arriveTime = now;
-    if (stopStatus === 'COMPLETED') cache[nodeId].status = 'COMPLETED';
+    if (actionState === 'IN_TRANSIT') cache[definitiveNodeId].departTime = now;
+    if (actionState === 'WAIT_UPLOAD') cache[definitiveNodeId].arriveTime = now;
+    if (stopStatus === 'COMPLETED') cache[definitiveNodeId].status = 'COMPLETED';
 
     // 额外字段：本地路径/远程 URL/凭证号/拍照时间，用于 re-query 恢复已完成节点
-    if (extra.displayImage) cache[nodeId].displayImage = extra.displayImage;
-    if (extra.remoteImageUrl) cache[nodeId].remoteImageUrl = extra.remoteImageUrl;
-    if (extra.image_access_key) cache[nodeId].image_access_key = extra.image_access_key;
-    if (extra.photoTime) cache[nodeId].photoTime = extra.photoTime;
+    if (extra.displayImage) cache[definitiveNodeId].displayImage = extra.displayImage;
+    if (extra.remoteImageUrl) cache[definitiveNodeId].remoteImageUrl = extra.remoteImageUrl;
+    if (extra.image_access_key) cache[definitiveNodeId].image_access_key = extra.image_access_key;
+    if (extra.photoTime) cache[definitiveNodeId].photoTime = extra.photoTime;
     // 多图字段（新版）
-    if (Array.isArray(extra.displayImages)) cache[nodeId].displayImages = extra.displayImages;
-    if (Array.isArray(extra.remoteImageUrls)) cache[nodeId].remoteImageUrls = extra.remoteImageUrls;
-    if (Array.isArray(extra.imageAccessKeys)) cache[nodeId].imageAccessKeys = extra.imageAccessKeys;
+    if (Array.isArray(extra.displayImages)) cache[definitiveNodeId].displayImages = extra.displayImages;
+    if (Array.isArray(extra.remoteImageUrls)) cache[definitiveNodeId].remoteImageUrls = extra.remoteImageUrls;
+    if (Array.isArray(extra.imageAccessKeys)) cache[definitiveNodeId].imageAccessKeys = extra.imageAccessKeys;
 
     wx.setStorageSync(key, cache);
   },
@@ -974,10 +1771,28 @@ Page({
       count: remaining,
       mediaType: ['image'],
       sourceType: ['album', 'camera'],
-      sizeType: ['compressed'],
-      success: (res) => {
-        const added = (res.tempFiles || []).map(f => ({ path: f.tempFilePath }));
-        this.setData({ tempImages: current.concat(added).slice(0, this.data.MAX_PHOTOS) });
+      sizeType: ['original'],
+      success: async (res) => {
+        wx.showLoading({ title: '压缩照片中...', mask: true });
+        const newPhotos = [];
+        for (let f of res.tempFiles) {
+          try {
+            // 平衡压缩：调整到 80% 质量，确保文字和细节清晰，同时文件大小仍比原图缩减约 80-90%
+            const compressedRes = await new Promise((resolve, reject) => {
+              wx.compressImage({
+                src: f.tempFilePath,
+                quality: 95,
+                success: (r) => resolve(r),
+                fail: () => resolve({ tempFilePath: f.tempFilePath }) // 兜底返回原图
+              });
+            });
+            newPhotos.push({ path: compressedRes.tempFilePath });
+          } catch (error) {
+            newPhotos.push({ path: f.tempFilePath });
+          }
+        }
+        wx.hideLoading();
+        this.setData({ tempImages: current.concat(newPhotos).slice(0, this.data.MAX_PHOTOS) });
       }
     });
   },
@@ -994,88 +1809,74 @@ Page({
 
     const signNode = this.data.nodes.find(n => n.node_id === this.data.activeNodeId) || {};
 
-    this._getLocationText().then((locationText) => {
-    wx.showLoading({ title: '①/③ 核销留痕中', mask: true });
+    this._getLocationText().then(async (locationText) => {
+      wx.showLoading({ title: '①/③ 留痕(多单分发)', mask: true });
 
-    // ===== 第一步：创建签收留痕事件 =====
-    wx.request({
-      url: `${BASE_URL}/api/mini/logistics/traces`,
-      method: 'POST',
-      header: this._buildHeader('application/json'),
-      data: {
-        biz_type: 'waybill',
-        waybill_no: this.data.waybill_no,
-        trace_type: 'sign',
-        route_sequence: signNode.stop_seq,
-        location_text: locationText
-      },
-      success: (res1) => {
-        const body1 = res1.data;
-        if (!body1 || !body1.ok) {
-          this._submitFail(body1 ? body1.message : '创建留痕失败');
-          return;
-        }
-        const traceEventId = body1.data.trace_event_id;
-        wx.showLoading({ title: '②/③ 生成证据中', mask: true });
+      // ===== 第一步：多运单留痕下发 =====
+      // 如果司机处于合并站点，就取出刚刚去重收集的这几个不同运单号，分别帮他请求签收，免得其余运单卡死
+      const waybillsToSign = signNode._merged_waybills || [this._currentBizWaybillNo(signNode)];
+      const traceIds = [];
 
-        // ===== 第二步：创建证据对象 =====
-        wx.request({
-          url: `${BASE_URL}/api/mini/logistics/evidences`,
-          method: 'POST',
-          header: this._buildHeader('application/json'),
-          data: {
-            trace_id: traceEventId,
-            evidence_type: 'image'
-          },
-          success: (res2) => {
-            const body2 = res2.data;
-            if (!body2 || !body2.ok) {
-              this._submitFail(body2 ? body2.message : '创建证据失败');
-              return;
-            }
-            const evidenceId = body2.data.evidence_id;
-            this._uploadImagesSequential(evidenceId, tempImages, 0, [], []);
-          },
-          fail: () => this._submitFail('创建证据网络异常')
-        });
-      },
-      fail: () => this._submitFail('创建留痕网络异常')
-    });
+      for (let wb of waybillsToSign) {
+        try {
+          const res1 = await new Promise((resolve) => {
+            wx.request({
+              url: `${BASE_URL}/api/mini/logistics/traces`,
+              method: 'POST',
+              header: this._buildHeader('application/json'),
+              data: {
+                biz_type: 'waybill',
+                waybill_no: wb,
+                trace_type: 'sign',
+                route_sequence: signNode.stop_seq,
+                location_text: locationText
+              },
+              success: resolve,
+              fail: () => resolve(null)
+            });
+          });
+          if (res1 && res1.data && res1.data.ok) {
+            traceIds.push(res1.data.data.trace_event_id);
+          }
+        } catch (e) { console.error('合并请求部分异常', e); }
+      }
+
+      if (traceIds.length === 0) {
+        this._submitFail('多单分发或网络异常导致创建失败');
+        return;
+      }
+
+      // 我们取其中成功建好的第一个 traceEventId 去绑照片证据（Odoo后端只需主挂载点即可）
+      const mainTraceId = traceIds[0];
+      this._uploadPhotoWithNewEvidence(mainTraceId, tempImages);
     });
   },
 
-  // 顺序上传多张图片到同一 evidence，保留服务器返回的 preview_url / access_key
-  _uploadImagesSequential(evidenceId, tempImages, index, previewUrls, accessKeys) {
+  // 每张图独立新建 1 条 evidence 再上传 1 张图，共享同一 traceEventId
+  // 重构后：通过 utils/imageUploader 走 capability-driven 上传，行为不变
+  _uploadPhotoWithNewEvidence(traceEventId, tempImages) {
     const total = tempImages.length;
-    if (index >= total) {
-      // 全部上传完成
+    return uploadPhotos({
+      traceEventId,
+      filePaths: tempImages.map(img => img.path),
+      getHeader: this._buildHeader.bind(this),
+      onProgress: (i, n) => wx.showLoading({ title: `上传照片 (${i}/${n})`, mask: true }),
+      uploadRole: 'driver'
+    }).then((results) => {
       wx.hideLoading();
       wx.showToast({ title: `已上传 ${total} 张照片`, icon: 'success' });
-      const now = this._formatTime(new Date());
+      const previewUrls = results.map(r => r.preview_url || '');
+      const accessKeys = results.map(r => r.image_access_key || '');
       const localPaths = tempImages.map(img => img.path);
+      const now = this._formatTime(new Date());
       this.unlockNextNode(accessKeys, previewUrls, localPaths, now);
-      this.setData({ isSubmitting: false });
-      return;
-    }
-
-    wx.showLoading({ title: `③/③ 上传照片中 (${index + 1}/${total})`, mask: true });
-    wx.uploadFile({
-      url: `${BASE_URL}/api/mini/logistics/evidences/${evidenceId}/images`,
-      filePath: tempImages[index].path,
-      name: 'file',
-      header: this._buildHeader(),
-      success: (res) => {
-        let body;
-        try { body = JSON.parse(res.data); } catch(e) { body = null; }
-        if (!body || !body.ok) {
-          this._submitFail(body ? body.message : `第 ${index + 1} 张上传失败`);
-          return;
-        }
-        previewUrls.push(body.data.preview_url || '');
-        accessKeys.push(body.data.image_access_key || '');
-        this._uploadImagesSequential(evidenceId, tempImages, index + 1, previewUrls, accessKeys);
-      },
-      fail: () => this._submitFail(`第 ${index + 1} 张网络异常`)
+      // 【关键修复】打卡成功后，必须彻底清空内存中的临时照片数组，防止“串流”到下一个单子
+      this.setData({
+        isSubmitting: false,
+        tempImages: []
+      });
+    }).catch((err) => {
+      this._submitFail((err && err.message) || '上传失败');
     });
   },
 
@@ -1095,7 +1896,7 @@ Page({
 
         // 调用后端删除旧签收证据
         wx.request({
-          url: `${BASE_URL}/api/mini/logistics/waybills/${this.data.waybill_no}/stops/${node.stop_seq}/evidences`,
+          url: `${BASE_URL}/api/mini/logistics/waybills/${this._currentBizWaybillNo(node)}/stops/${node.stop_seq}/evidences`,
           method: 'DELETE',
           header: this._buildHeader('application/json'),
           success: (res) => {
@@ -1244,19 +2045,25 @@ Page({
         const locationText = `经度:${loc.longitude.toFixed(6)} 纬度:${loc.latitude.toFixed(6)}`;
         const now = this._formatTime(new Date());
 
+        const isBatch = /^[LP]C/i.test(this.data.waybill_no);
+        const reqData = {
+          biz_type: isBatch ? 'batch' : 'waybill',
+          trace_type: 'arrive',
+          location_text: locationText,
+          remark: '回仓交接'
+        };
+        if (isBatch) {
+          reqData.batch_no = this.data.waybill_no;
+        } else {
+          reqData.waybill_no = this.data.waybill_no;
+        }
+
         // 向后端上报回仓留痕
-        // 后端 trace_type 枚举无 'return'，用 'arrive' + remark 表示"到达仓库"
         wx.request({
           url: `${BASE_URL}/api/mini/logistics/traces`,
           method: 'POST',
           header: this._buildHeader('application/json'),
-          data: {
-            biz_type: 'waybill',
-            waybill_no: this.data.waybill_no,
-            trace_type: 'arrive',
-            location_text: locationText,
-            remark: '回仓交接'
-          },
+          data: reqData,
           success: (res) => {
             const body = res.data;
             if (body && body.ok) {
@@ -1301,6 +2108,7 @@ Page({
   },
 
   // 3. 提交交接照片（复用签收的三步逻辑，但指向回仓 traceId）
+  // 重构后：通过 utils/imageUploader 走 capability-driven 上传
   onSubmitReturnPhoto() {
     if (this.data.isSubmitting) return;
     if (!this.data.returnPhotoPath) return;
@@ -1308,60 +2116,26 @@ Page({
     this.setData({ isSubmitting: true });
     wx.showLoading({ title: '同步交接凭证...', mask: true });
 
-    // A. 创建证据对象
-    wx.request({
-      url: `${BASE_URL}/api/mini/logistics/evidences`,
-      method: 'POST',
-      header: this._buildHeader('application/json'),
-      data: {
-        trace_id: this.data.returnTraceId,
-        evidence_type: 'image'
-      },
-      success: (res2) => {
-        const body2 = res2.data;
-        if (!body2 || !body2.ok) {
-          wx.showToast({ title: '创建凭证失败', icon: 'none' });
-          this.setData({ isSubmitting: false });
-          return;
-        }
-        const evidenceId = body2.data.evidence_id;
-
-        // B. 上传图片文件
-        wx.uploadFile({
-          url: `${BASE_URL}/api/mini/logistics/evidences/${evidenceId}/images`,
-          filePath: this.data.returnPhotoPath,
-          name: 'file',
-          header: this._buildHeader(),
-          success: (res3) => {
-            let body3;
-            try { body3 = JSON.parse(res3.data); } catch(e) { body3 = null; }
-
-            if (!body3 || !body3.ok) {
-              wx.showToast({ title: '图片同步失败', icon: 'none' });
-              this.setData({ isSubmitting: false });
-              return;
-            }
-
-            const now = this._formatTime(new Date());
-            wx.showToast({ title: '交接完成', icon: 'success' });
-            this.setData({
-              returnStage: 'completed',
-              returnPhotoPreview: body3.data.preview_url,
-              returnPhotoTime: now,
-              isSubmitting: false
-            });
-            this._syncReturnCache();
-          },
-          fail: () => {
-            wx.showToast({ title: '网络异常', icon: 'none' });
-            this.setData({ isSubmitting: false });
-          }
-        });
-      },
-      fail: () => {
-        wx.showToast({ title: '请求失败', icon: 'none' });
-        this.setData({ isSubmitting: false });
-      }
+    uploadOnePhoto({
+      traceEventId: this.data.returnTraceId,
+      filePath: this.data.returnPhotoPath,
+      getHeader: this._buildHeader.bind(this),
+      uploadRole: 'driver'
+    }).then((result) => {
+      wx.hideLoading();
+      const now = this._formatTime(new Date());
+      wx.showToast({ title: '交接完成', icon: 'success' });
+      this.setData({
+        returnStage: 'completed',
+        returnPhotoPreview: result.preview_url,
+        returnPhotoTime: now,
+        isSubmitting: false
+      });
+      this._syncReturnCache();
+    }).catch((err) => {
+      wx.hideLoading();
+      wx.showToast({ title: (err && err.message) || '同步失败', icon: 'none' });
+      this.setData({ isSubmitting: false });
     });
   },
 

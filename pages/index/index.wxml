@@ -2,16 +2,40 @@
   
   <view class="top-bg"></view>
 
+  <view class="page-brand">
+    <image class="page-brand-logo" src="/assets/qisuda-avatar.png" mode="aspectFill"></image>
+    <view class="page-brand-text">
+      <text class="page-brand-title">齐速达智链</text>
+      <text class="page-brand-sub">{{isAdmin ? '管理作业台' : '配送作业台'}}</text>
+    </view>
+  </view>
+
   <view class="search-header">
     <view class="search-box">
       <icon class="search-icon" type="search" size="16" color="#999"></icon>
-      <input class="search-input" placeholder="输入运单号" value="{{searchWaybillNo}}" bindinput="onInputWaybill" />
+      <input class="search-input" placeholder="输入批次号/运单号" value="{{searchWaybillNo}}" bindinput="onInputWaybill" />
       <icon type="clear" size="18" color="#ccc" class="clear-input-icon" wx:if="{{searchWaybillNo}}" bindtap="clearInput"></icon>
       <view class="scan-btn" bindtap="scanCode">
         <view class="scan-icon-svg"></view>
       </view>
     </view>
     <button class="search-btn" bindtap="onSearch">查询</button>
+  </view>
+  
+  <!-- 管理员特有功能：上传 Excel -->
+  <view class="admin-action-card" wx:if="{{isAdmin && nodes.length === 0}}">
+    <view class="admin-header">
+      <view class="admin-line"></view>
+      <text class="admin-welcome">欢迎，管理员</text>
+    </view>
+    <view class="upload-excel-btn" bindtap="onAdminUpload">
+      <text class="excel-icon">📊</text>
+      <view class="excel-info">
+        <text class="excel-main">上传运单 Excel</text>
+        <text class="excel-sub">支持拿货单原表或标准导入模板</text>
+      </view>
+      <view class="excel-badge">一键同步</view>
+    </view>
   </view>
 
   <block wx:if="{{nodes.length > 0}}">
@@ -20,7 +44,7 @@
         <text class="return-icon">‹</text> 返回首页
       </view>
       <view class="refresh-btn" bindtap="refreshData">
-        🔄 刷新
+        刷新
       </view>
     </view>
     <view class="metro-card">
@@ -28,8 +52,8 @@
         <view class="metro-wrapper">
           <view wx:for="{{nodes}}" wx:key="node_id" id="node-{{item.node_id}}" class="metro-node {{item.status}} {{activeNodeId == item.node_id ? 'active' : ''}}" bindtap="onSelectNode" data-id="{{item.node_id}}">
             <view class="node-dot">
-              <icon wx:if="{{item.status === 'COMPLETED'}}" type="success_no_circle" size="14" color="#fff"/>
-              <text wx:else class="node-seq">{{index + 1}}</text>
+              <text class="node-seq">{{index + 1}}</text>
+              <icon wx:if="{{item.status === 'COMPLETED'}}" class="completed-badge-mini" type="success" size="12" color="#07c160"/>
             </view>
             <view class="node-name">{{item.store_name}}</view>
             <view wx:if="{{index < nodes.length - 1}}" class="node-line"></view>
@@ -40,11 +64,50 @@
 
     <!-- 路线缩略地图 -->
     <view class="route-map-card" wx:if="{{mapMarkers.length > 0}}">
-      <view class="route-map-header" bindtap="toggleRouteMap">
-        <text class="route-map-title">🗺️ 配送路线总览</text>
-        <text class="route-map-toggle">{{showRouteMap ? '收起' : '展开'}}</text>
+      <view class="route-map-header">
+        <view class="route-map-header-left" bindtap="toggleRouteMap">
+          <text class="route-map-title">配送路线总览</text>
+        </view>
+        <view class="route-map-header-right">
+          <text class="route-map-toggle-text" bindtap="toggleMapText">{{showMapText ? '隐藏店名' : '显示店名'}}</text>
+          <text class="route-map-refresh" bindtap="refreshDriverLocation">{{driverLocRefreshing ? '定位中...' : '刷新位置'}}</text>
+          <text class="route-map-toggle" bindtap="toggleRouteMap">{{showRouteMap ? '收起' : '展开'}}</text>
+        </view>
+      </view>
+
+      <!-- 司机当前位置 → 当前目标站 的实时距离（单站/多站都显示） -->
+      <view class="driver-target-row" wx:if="{{driverToTargetDist}}">
+        <view class="driver-target-icon"></view>
+        <view class="driver-target-info">
+          <text class="driver-target-label">距目标站 · {{driverToTargetName}}</text>
+          <view class="driver-target-stats">
+            <text class="driver-target-dist">{{driverToTargetDist}}</text>
+            <text class="driver-target-sep">·</text>
+            <text class="driver-target-dur">约 {{driverToTargetDur}}</text>
+          </view>
+        </view>
+      </view>
+      <view class="driver-target-row driver-target-pending" wx:elif="{{!driverLocReady}}">
+        <text class="driver-target-hint">正在获取你的位置...</text>
+      </view>
+
+      <!-- 全程距离汇总（仅多站） -->
+      <view class="route-summary" wx:if="{{routeTotalDistance}}">
+        <view class="route-summary-item">
+          <text class="route-summary-label">全程驾车距离</text>
+          <text class="route-summary-value">{{routeTotalDistance}}</text>
+        </view>
+        <view class="route-summary-divider"></view>
+        <view class="route-summary-item">
+          <text class="route-summary-label">预计驾车耗时</text>
+          <text class="route-summary-value">{{routeTotalDuration}}</text>
+        </view>
+      </view>
+      <view class="route-summary route-summary-loading" wx:elif="{{mapMarkers.length >= 2 && !routeTotalDistance}}">
+        <text class="route-summary-hint">正在计算驾车距离...</text>
       </view>
       <map
+        id="routeMap"
         wx:if="{{showRouteMap}}"
         class="route-map"
         latitude="{{mapCenterLat}}"
@@ -57,16 +120,33 @@
         enable-zoom="{{true}}"
         bindmarkertap="onMapMarkerTap"
       />
+      <!-- 各段距离明细 -->
+      <view class="route-segments" wx:if="{{showRouteMap && routeSegments.length > 0}}">
+        <view class="route-seg-item {{item.done ? 'seg-done' : ''}} {{item.current ? 'seg-current' : ''}}" wx:for="{{routeSegments}}" wx:key="index">
+          <view class="route-seg-indicator">
+            <icon wx:if="{{item.done}}" type="success_no_circle" size="14" color="#07c160"/>
+            <view wx:elif="{{item.current}}" class="route-seg-current-dot"></view>
+            <view wx:else class="route-seg-dot"></view>
+          </view>
+          <scroll-view class="route-seg-text-scroll" scroll-x="true">
+            <view class="route-seg-text-inner">
+              <text class="seg-seq">{{index + 1}}.</text> {{item.from}} → {{item.to}}
+            </view>
+          </scroll-view>
+          <text class="route-seg-dist">{{item.distText}}</text>
+          <text class="route-seg-dur">{{item.durText}}</text>
+        </view>
+      </view>
     </view>
 
     <view class="detail-card">
       <view class="card-header">
         <view class="store-info">
-          <text class="store-title">{{displayNode.store_name}}</text>
+          <text class="store-title"><text class="store-seq">{{displayNode.display_seq}}.</text> {{displayNode.store_name}}</text>
           <view class="status-badge {{displayNode.status}}">{{displayNode.status === 'COMPLETED' ? '已完成' : (displayNode.status === 'CURRENT' ? '当前目标' : '未解锁')}}</view>
         </view>
         <view class="nav-btn" bindtap="openMap">
-          <text class="nav-icon">📍</text> 导航
+          <text class="nav-icon"></text> 导航
         </view>
       </view>
 
@@ -74,13 +154,13 @@
         <view class="section-title">订单明细</view>
         <view class="info-list">
           <view class="info-item"><text class="label">运单编号：</text><text class="value">{{waybill_no}}</text></view>
-          <view class="info-item"><text class="label">联系人员：</text><text class="value">{{(displayNode.contact_name && displayNode.contact_name !== 'false') ? displayNode.contact_name : '👤 暂无'}} {{(displayNode.contact_phone && displayNode.contact_phone !== 'false') ? '('+displayNode.contact_phone+')' : ''}}</text></view>
-          <view class="info-item"><text class="label">详细地址：</text><text class="value">{{(displayNode.address && displayNode.address !== 'false') ? displayNode.address : '📍 暂无详细地址'}}</text></view>
+          <view class="info-item"><text class="label">联系人员：</text><text class="value">{{(displayNode.contact_name && displayNode.contact_name !== 'false') ? displayNode.contact_name : '暂无'}} {{(displayNode.contact_phone && displayNode.contact_phone !== 'false') ? '('+displayNode.contact_phone+')' : ''}}</text></view>
+          <view class="info-item"><text class="label">详细地址：</text><text class="value">{{(displayNode.address && displayNode.address !== 'false') ? displayNode.address : '暂无详细地址'}}</text></view>
           <view class="info-item"><text class="label">配送物品：</text><text class="value highlight">{{displayNode.goods_info}}</text></view>
         </view>
         <view class="info-actions">
-          <view class="info-action-btn contact-btn" bindtap="showContacts">📞 联系方式</view>
-          <view class="info-action-btn guide-btn" wx:if="{{displayNode.guide_url}}" bindtap="openGuide">📋 门店指引</view>
+          <view class="info-action-btn contact-btn" bindtap="showContacts">联系方式</view>
+          <view class="info-action-btn guide-btn" wx:if="{{displayNode.guide_url}}" bindtap="openGuide">门店指引</view>
         </view>
       </view>
 
@@ -98,29 +178,29 @@
           </scroll-view>
           <view wx:else class="image-placeholder completed-block">
             <view class="completed-overlay">
-              <view class="completed-img-tip">✅ 本站已完成签收</view>
+              <view class="completed-img-tip">本站已完成签收</view>
               <view class="photo-time-stamp">本地缓存已失效，可重新查询后查看</view>
             </view>
           </view>
           <view class="completed-meta">
-            <text class="completed-img-tip">✅ 本站已完成签收 · 共 {{displayNode.displayImages.length || 0}} 张</text>
-            <text class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">📸 {{displayNode.photoTime}}</text>
+            <text class="completed-img-tip">本站已完成签收 · 共 {{displayNode.displayImages.length || 0}} 张</text>
+            <text class="photo-time-stamp" wx:if="{{displayNode.photoTime}}">{{displayNode.photoTime}}</text>
             <text class="key-text" wx:if="{{displayNode.image_access_key}}">凭证号: {{displayNode.image_access_key}}</text>
           </view>
-          <button class="reupload-btn" bindtap="onReuploadPhoto" disabled="{{isSubmitting}}">📷 重新上传签收照片</button>
+          <button class="reupload-btn" bindtap="onReuploadPhoto" disabled="{{isSubmitting}}">重新上传签收照片</button>
         </block>
 
         <block wx:elif="{{displayNode.status === 'CURRENT'}}">
           
           <block wx:if="{{displayNode.action_state === 'WAIT_DEPART'}}">
-            <view class="status-illustration">🚗 准备前往下一站</view>
+            <view class="status-illustration">准备前往下一站</view>
             <button class="submit-btn" bindtap="markDepart">确认已出发</button>
-            <view class="time-info" wx:if="{{displayNode.departTime}}">🕐 出发时间：{{displayNode.departTime}}</view>
+            <view class="time-info" wx:if="{{displayNode.departTime}}">出发时间：{{displayNode.departTime}}</view>
           </block>
 
           <block wx:elif="{{displayNode.action_state === 'IN_TRANSIT'}}">
-            <view class="status-illustration">🚚 正在前往途中...</view>
-            <view class="time-info" wx:if="{{displayNode.departTime}}">🕐 出发时间：{{displayNode.departTime}}</view>
+            <view class="status-illustration">正在前往途中...</view>
+            <view class="time-info" wx:if="{{displayNode.departTime}}">出发时间：{{displayNode.departTime}}</view>
             <button class="submit-btn" bindtap="markArrive">确认已到达</button>
           </block>
 
@@ -158,14 +238,14 @@
       <!-- 【D5 新增】回仓交接独立卡片：仅在所有配送站完成后显示 -->
       <view class="handover-card" wx:if="{{isAllDone}}">
         <view class="handover-header">
-          <text class="handover-icon">🏠</text>
+          <text class="handover-icon"></text>
           <text class="handover-title">回仓交接环节</text>
         </view>
 
         <!-- 阶段 1：待确认到达 -->
         <block wx:if="{{returnStage === 'pending'}}">
           <view class="status-illustration">请确认车辆已安全返回物流园仓库</view>
-          <button class="submit-btn" bindtap="onConfirmReturn">📍 确认到达仓库并获取定位</button>
+          <button class="submit-btn" bindtap="onConfirmReturn">确认到达仓库并获取定位</button>
         </block>
 
         <!-- 阶段 2：已定位，待拍照 -->
@@ -183,7 +263,7 @@
               </view>
             </view>
           </view>
-          <button class="submit-btn btn-blue" bindtap="onTakeReturnPhoto">📸 拍摄车位交接照片</button>
+          <button class="submit-btn btn-blue" bindtap="onTakeReturnPhoto">拍摄车位交接照片</button>
         </block>
 
         <!-- 阶段 3：已拍照，待提交 -->
@@ -207,7 +287,7 @@
             </view>
           </view>
           <view class="completed-badge-big">
-            <text class="success-icon-big">✅</text>
+            <text class="success-icon-big"></text>
             <text class="success-text-big">本次配送已安全回仓</text>
           </view>
         </block>
@@ -216,9 +296,7 @@
     </view>
   </block>
 
-  <view class="empty-state" wx:else>
-    <text class="empty-text">请查询或扫码获取配送任务</text>
-
+  <view class="empty-state {{isAdmin ? 'admin-empty-state' : ''}}" wx:else>
     <!-- 本地历史查询记录版块 -->
     <view class="history-section" wx:if="{{historyList.length > 0}}">
       <view class="history-header">
@@ -241,26 +319,32 @@
       <text class="nav-sheet-close" bindtap="closeNavSheet">✕</text>
     </view>
 
-    <view class="nav-sheet-loading" wx:if="{{navLoading}}">
-      <text>正在搜索附近门店...</text>
+    <!-- 主按钮：使用原始坐标导航（优先推荐） -->
+    <view class="nav-primary-btn" bindtap="useOriginalNav">
+        <text class="nav-primary-icon"></text>
+      <view class="nav-primary-info">
+        <text class="nav-primary-label">使用原始坐标导航</text>
+        <text class="nav-primary-dest">{{displayNode.store_name}}</text>
+      </view>
+      <text class="nav-primary-arrow">›</text>
     </view>
 
-    <view class="nav-sheet-list" wx:elif="{{navResults.length > 0}}">
-      <view class="nav-poi-item" wx:for="{{navResults}}" wx:key="index" bindtap="onSelectNavResult" data-idx="{{index}}">
-        <view class="nav-poi-main">
-          <text class="nav-poi-title">{{item.title}}</text>
-          <text class="nav-poi-distance" wx:if="{{item.distanceText}}">{{item.distanceText}}</text>
+    <!-- 备选：附近搜索结果 -->
+    <view class="nav-alt-section">
+      <text class="nav-alt-title">附近相似门店（备选）</text>
+      <view class="nav-sheet-loading" wx:if="{{navLoading}}">
+        <text>搜索中...</text>
+      </view>
+      <block wx:elif="{{navResults.length > 0}}">
+        <view class="nav-alt-item" wx:for="{{navResults}}" wx:key="index" bindtap="onSelectNavResult" data-idx="{{index}}">
+          <text class="nav-alt-name">{{item.title}}</text>
+          <text class="nav-alt-dist" wx:if="{{item.distanceText}}">{{item.distanceText}}</text>
         </view>
-        <text class="nav-poi-address">{{item.address}}</text>
+      </block>
+      <view class="nav-alt-empty" wx:else>
+        <text>未搜索到附近匹配门店</text>
       </view>
     </view>
-
-    <view class="nav-sheet-empty" wx:else>
-      <text>附近未搜索到匹配门店，可使用原始坐标导航</text>
-    </view>
-
-    <view class="nav-sheet-footer">
-      <view class="nav-fallback-btn" bindtap="useOriginalNav">使用原始坐标导航</view>
-    </view>
   </view>
+
 </view>
