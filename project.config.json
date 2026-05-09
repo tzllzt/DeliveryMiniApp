@@ -2,7 +2,12 @@
   "compileType": "miniprogram",
   "libVersion": "3.15.1",
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      { "type": "folder", "value": "ui-ux-pro-max-skill-main" },
+      { "type": "folder", "value": "ui-ux-pro-max-skill-cn-main" },
+      { "type": "folder", "value": "markdown" },
+      { "type": "file", "value": "_debug_tables.py" }
+    ],
     "include": []
   },
   "setting": {
@@ -37,6 +42,6 @@
     "tabIndent": "auto",
     "tabSize": 2
   },
-  "appid": "wxb58cb77cb9a926c5",
+  "appid": "wxf1e6268b4dac3da7",
   "simulatorPluginLibVersion": {}
 }
