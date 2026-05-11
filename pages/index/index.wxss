@@ -276,6 +276,7 @@ page { background-color: #f5f6f8; font-family: -apple-system, BlinkMacSystemFont
 
 /* 空状态 */
 .empty-state { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; padding-top: 48rpx; background: #f5f7fb; }
+.empty-state-hidden { display: none; padding-top: 0; }
 .admin-empty-state { padding-top: 18rpx; }
 .empty-text { display: none; }
 

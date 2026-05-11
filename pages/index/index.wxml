@@ -296,7 +296,7 @@
     </view>
   </block>
 
-  <view class="empty-state {{isAdmin ? 'admin-empty-state' : ''}}" wx:else>
+  <view class="empty-state {{isAdmin ? 'admin-empty-state' : ''}} {{historyList.length === 0 ? 'empty-state-hidden' : ''}}" wx:else>
     <!-- 本地历史查询记录版块 -->
     <view class="history-section" wx:if="{{historyList.length > 0}}">
       <view class="history-header">
