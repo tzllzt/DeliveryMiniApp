@@ -886,20 +886,45 @@ Page({
   },
 
   onPreviewStopPhoto() {
-    const node = this.data.displayNode;
-    if (!node) return;
-    const urls = (Array.isArray(node.displayImages) && node.displayImages.length)
-      ? node.displayImages : (node.photo ? [node.photo] : []);
-    if (urls.length) wx.previewImage({ urls });
+    this._previewWithDownload(this.data.displayNode);
   },
 
   // 已完成站点多图预览（从特定 index 打开）
   onPreviewCompletedPhoto(e) {
     const idx = Number(e.currentTarget.dataset.idx || 0);
-    const node = this.data.displayNode;
+    this._previewWithDownload(this.data.displayNode, idx);
+  },
+
+  // 统一预览: 先下载到本地再传给 wx.previewImage, 避免服务器URL直传导致转圈
+  _previewWithDownload(node, startIdx) {
     if (!node) return;
-    const urls = (node.displayImages || []).slice();
-    if (urls.length) wx.previewImage({ urls, current: urls[idx] });
+    const srcUrls = (Array.isArray(node._serverUrls) && node._serverUrls.length)
+      ? node._serverUrls
+      : (Array.isArray(node.displayImages) ? node.displayImages.filter(u => u && (u.startsWith('http://') || u.startsWith('https://'))) : []);
+    const currentUrls = (node.displayImages || []).slice();
+    if (!srcUrls.length && !currentUrls.length) return;
+    // 优先用已下载本地路径, 否则先下载再预览
+    const hasHttp = currentUrls.some(u => u && (u.startsWith('http://') || u.startsWith('https://')));
+    if (!hasHttp) {
+      const idx = startIdx !== undefined ? startIdx : 0;
+      wx.previewImage({ urls: currentUrls, current: currentUrls[idx] || currentUrls[0] });
+      return;
+    }
+    wx.showLoading({ title: '加载中...', mask: true });
+    const urlsToDownload = srcUrls.length ? srcUrls : currentUrls.filter(u => u && (u.startsWith('http://') || u.startsWith('https://')));
+    Promise.all(urlsToDownload.map(u => this._downloadServerImage(u))).then(paths => {
+      wx.hideLoading();
+      const valid = paths.filter(Boolean);
+      if (!valid.length) {
+        wx.showToast({ title: '图片加载失败', icon: 'none' });
+        return;
+      }
+      const idx = startIdx !== undefined ? startIdx : 0;
+      wx.previewImage({ urls: valid, current: valid[Math.min(idx, valid.length - 1)] });
+    }).catch(() => {
+      wx.hideLoading();
+      wx.showToast({ title: '加载失败, 请重试', icon: 'none' });
+    });
   },
 
   onPreviewTruckPhoto(e) {
