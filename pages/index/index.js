@@ -1729,7 +1729,7 @@ Page({
     this.setData({ tempImages: list });
   },
 
-  // 预览已完成站点的签收图集 — 先下载到本地再预览, 避免转圈
+  // 预览已完成站点的签收图集 — 始终从_serverUrls下载, 内存缓存秒返回
   previewCompletedImage(e) {
     const node = this.data.displayNode;
     if (!node) return;
@@ -1737,23 +1737,14 @@ Page({
     const srcUrls = (Array.isArray(node._serverUrls) && node._serverUrls.length)
       ? node._serverUrls
       : this._collectCompletedUrls(node).filter(u => u && (u.startsWith('http://') || u.startsWith('https://')));
-    const cachedUrls = this._collectCompletedUrls(node);
-    const hasHttp = cachedUrls.some(u => u && (u.startsWith('http://') || u.startsWith('https://')));
-    if (!hasHttp && cachedUrls.length) {
-      wx.previewImage({ urls: cachedUrls, current: cachedUrls[idx] || cachedUrls[0] });
-      return;
-    }
-    if (!srcUrls.length) {
-      wx.showToast({ title: '该站点暂无签收照片', icon: 'none' });
-      return;
-    }
+    if (!srcUrls.length) { wx.showToast({ title: '暂无照片', icon: 'none' }); return; }
     wx.showLoading({ title: '加载中...', mask: true });
     Promise.all(srcUrls.map(u => this._downloadServerImage(u))).then(paths => {
       wx.hideLoading();
       const valid = paths.filter(Boolean);
-      if (!valid.length) { wx.showToast({ title: '图片加载失败', icon: 'none' }); return; }
+      if (!valid.length) { wx.showToast({ title: '加载失败', icon: 'none' }); return; }
       wx.previewImage({ urls: valid, current: valid[Math.min(idx, valid.length - 1)] });
-    }).catch(() => { wx.hideLoading(); wx.showToast({ title: '加载失败, 请重试', icon: 'none' }); });
+    }).catch(() => { wx.hideLoading(); wx.showToast({ title: '加载失败', icon: 'none' }); });
   },
 
   // 收集某节点所有可预览的图片 URL（多图优先，单图兜底）
