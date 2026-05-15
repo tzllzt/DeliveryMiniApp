@@ -537,19 +537,18 @@ Page({
 
   _resolveNodeImages() {
     const node = this.data.displayNode;
-    if (!node || !Array.isArray(node.displayImages) || !node.displayImages.length) return;
-    const hasServerUrl = node.displayImages.some(u => u && (u.startsWith('http://') || u.startsWith('https://')));
-    if (!hasServerUrl) return;
+    const urls = (Array.isArray(node._serverUrls) && node._serverUrls.length)
+      ? node._serverUrls
+      : (Array.isArray(node.displayImages) ? node.displayImages.filter(u => u && (u.startsWith('http://') || u.startsWith('https://'))) : []);
+    if (!urls.length) return;
 
-    Promise.all(node.displayImages.map(u => this._downloadServerImage(u))).then(localPaths => {
+    Promise.all(urls.map(u => this._downloadServerImage(u))).then(localPaths => {
       if (this.data.activeNodeId !== node.node_id) return;
       const nodes = [...this.data.nodes];
       const idx = nodes.findIndex(n => n.node_id === node.node_id);
       if (idx === -1) return;
-      // 保留服务端 URL 兜底
-      const resolved = localPaths.map((lp, i) => (lp && (lp.startsWith('http://') || lp.startsWith('https://'))) ? lp : (lp || node.displayImages[i]));
-      nodes[idx].displayImages = resolved;
-      nodes[idx].displayImage = resolved[0] || '';
+      nodes[idx].displayImages = localPaths.filter(Boolean);
+      nodes[idx].displayImage = nodes[idx].displayImages[0] || '';
       this.setData({ nodes, displayNode: nodes[idx] });
     });
   },
@@ -1222,6 +1221,7 @@ Page({
         status,
         action_state,
         displayImages: restoredImages,
+        _serverUrls: restoredImages.slice(),
         displayImage: restoredImages[0] || '',
         remoteImageUrls: nodeCache.remoteImageUrls || [],
         remoteImageUrl: nodeCache.remoteImageUrl || '',

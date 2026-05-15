@@ -228,19 +228,20 @@ Page({
 
   _resolveNodeImages() {
     const node = this.data.displayNode;
-    if (!node || !Array.isArray(node.displayImages) || !node.displayImages.length) return;
-    const hasServerUrl = node.displayImages.some(u => u && (u.startsWith('http://') || u.startsWith('https://')));
-    if (!hasServerUrl) return;
+    // 用 _serverUrls(原始服务端URL)重新下载, 不依赖可能已过期的本地临时文件
+    const urls = (Array.isArray(node._serverUrls) && node._serverUrls.length)
+      ? node._serverUrls
+      : (Array.isArray(node.displayImages) ? node.displayImages.filter(u => u && (u.startsWith('http://') || u.startsWith('https://'))) : []);
+    if (!urls.length) return;
 
-    Promise.all(node.displayImages.map(u => this._downloadServerImage(u))).then(localPaths => {
+    Promise.all(urls.map(u => this._downloadServerImage(u))).then(localPaths => {
       if (this.data.activeNodeId !== node.node_id) return;
       const nodes = [...this.data.nodes];
       const idx = nodes.findIndex(n => n.node_id === node.node_id);
       if (idx === -1) return;
-      // 保留服务端 URL 为兜底, localPaths 为下载后的临时文件
-      const resolved = localPaths.map((lp, i) => (lp && (lp.startsWith('http://') || lp.startsWith('https://'))) ? lp : (lp || node.displayImages[i]));
-      nodes[idx].displayImages = resolved;
-      nodes[idx].photo = resolved[0] || '';
+      // 保持_serverUrls不变, displayImages刷新为刚下载的临时文件
+      nodes[idx].displayImages = localPaths.filter(Boolean);
+      nodes[idx].photo = nodes[idx].displayImages[0] || '';
       this.setData({ nodes, displayNode: nodes[idx] });
     });
   },
@@ -310,6 +311,7 @@ Page({
         status: uiStatus,
         photo: displayImages[0] || '',
         displayImages,
+        _serverUrls: displayImages.slice(), // 存原始服务端URL, 切换节点时重新下载
         photoTime: nodeCache.photoTime || '',
         evidence_images: allServerImgs,
         warehouse_images: warehouseImgs
@@ -426,6 +428,7 @@ Page({
               status: uiStatus,
               photo: displayImages[0] || '',
               displayImages: displayImages,
+              _serverUrls: displayImages.slice(),
               photoTime: nodeCache.photoTime || '',
               evidence_images: allServerImgs,
               warehouse_images: warehouseImgs
