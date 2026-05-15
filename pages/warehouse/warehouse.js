@@ -206,7 +206,8 @@ Page({
 
   // ==================== 图片下载（解决跨设备白图） ====================
   _downloadServerImage(url) {
-    if (!url || !url.startsWith('http')) return Promise.resolve(url);
+    // 非 HTTP 路径（如本地临时文件）跳过, 后续由 server URL 兜底
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) return Promise.resolve(url);
     if (this._imgCache[url]) return Promise.resolve(this._imgCache[url]);
     return new Promise(resolve => {
       wx.downloadFile({
@@ -217,7 +218,7 @@ Page({
             this._imgCache[url] = res.tempFilePath;
             resolve(res.tempFilePath);
           } else {
-            resolve(url);
+            resolve(url); // 下载失败, 保留原始 URL 让 image 组件直连
           }
         },
         fail: () => resolve(url)
@@ -228,7 +229,7 @@ Page({
   _resolveNodeImages() {
     const node = this.data.displayNode;
     if (!node || !Array.isArray(node.displayImages) || !node.displayImages.length) return;
-    const hasServerUrl = node.displayImages.some(u => u && u.startsWith('http'));
+    const hasServerUrl = node.displayImages.some(u => u && (u.startsWith('http://') || u.startsWith('https://')));
     if (!hasServerUrl) return;
 
     Promise.all(node.displayImages.map(u => this._downloadServerImage(u))).then(localPaths => {
@@ -236,8 +237,10 @@ Page({
       const nodes = [...this.data.nodes];
       const idx = nodes.findIndex(n => n.node_id === node.node_id);
       if (idx === -1) return;
-      nodes[idx].displayImages = localPaths;
-      nodes[idx].photo = localPaths[0] || '';
+      // 保留服务端 URL 为兜底, localPaths 为下载后的临时文件
+      const resolved = localPaths.map((lp, i) => (lp && (lp.startsWith('http://') || lp.startsWith('https://'))) ? lp : (lp || node.displayImages[i]));
+      nodes[idx].displayImages = resolved;
+      nodes[idx].photo = resolved[0] || '';
       this.setData({ nodes, displayNode: nodes[idx] });
     });
   },
@@ -297,12 +300,10 @@ Page({
       ) {
         uiStatus = 'COMPLETED';
       }
+      // 始终走 BASE_URL 域名, 避免 OSS 直链在真机被拦截
       let displayImages = warehouseImgs.map(img => {
-        let url = img.preview_url || '';
-        if (url && url.startsWith('/')) url = BASE_URL + url;
-        return url || `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}`;
+        return img.image_access_key ? `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
       }).filter(Boolean);
-      if (!displayImages.length && nodeCache.photo) displayImages = [nodeCache.photo];
       return {
         ...s,
         display_seq: total - idx,
@@ -414,14 +415,10 @@ Page({
             if (bStatus === 'COMPLETED' || warehouseImgs.length > 0 || nodeCache.status === 'COMPLETED') {
               uiStatus = 'COMPLETED';
             }
-            // 从后端 evidence_images 恢复已上传照片（仅展示仓库端上传的）
+            // 始终走 BASE_URL 域名, 避免 OSS 直链在真机被拦截
             let displayImages = warehouseImgs.map(img => {
-              let url = img.preview_url || '';
-              if (url && url.startsWith('/')) url = BASE_URL + url;
-              return url || `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}`;
+              return img.image_access_key ? `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
             }).filter(Boolean);
-            // 本地缓存兜底
-            if (!displayImages.length && nodeCache.photo) displayImages = [nodeCache.photo];
 
             return {
               ...s,

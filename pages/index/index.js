@@ -514,10 +514,9 @@ Page({
   },
 
   // ==================== 图片下载（解决跨设备不可见问题） ====================
-  // 小程序 <image> 标签不带登录 Cookie，服务器图片直接 src 会返回登录页白屏。
-  // 用 wx.downloadFile 带 Cookie 下载到本地临时路径，再给 <image> 显示。
+  // ==================== 图片下载（跨设备兼容） ====================
   _downloadServerImage(url) {
-    if (!url || !url.startsWith('http')) return Promise.resolve(url);
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) return Promise.resolve(url);
     if (this._imgCache[url]) return Promise.resolve(this._imgCache[url]);
     return new Promise(resolve => {
       wx.downloadFile({
@@ -528,7 +527,7 @@ Page({
             this._imgCache[url] = res.tempFilePath;
             resolve(res.tempFilePath);
           } else {
-            resolve(url);
+            resolve(url); // 下载失败保留原始 URL
           }
         },
         fail: () => resolve(url)
@@ -536,22 +535,21 @@ Page({
     });
   },
 
-  // 批量下载当前展示节点的服务器图片，替换为本地路径后刷新 UI
   _resolveNodeImages() {
     const node = this.data.displayNode;
     if (!node || !Array.isArray(node.displayImages) || !node.displayImages.length) return;
-    // 只处理 http 开头的服务器 URL（wxfile:// 本地路径不需要下载）
-    const hasServerUrl = node.displayImages.some(u => u && u.startsWith('http'));
+    const hasServerUrl = node.displayImages.some(u => u && (u.startsWith('http://') || u.startsWith('https://')));
     if (!hasServerUrl) return;
 
     Promise.all(node.displayImages.map(u => this._downloadServerImage(u))).then(localPaths => {
-      // 检查用户是否还在看同一个节点
       if (this.data.activeNodeId !== node.node_id) return;
       const nodes = [...this.data.nodes];
       const idx = nodes.findIndex(n => n.node_id === node.node_id);
       if (idx === -1) return;
-      nodes[idx].displayImages = localPaths;
-      nodes[idx].displayImage = localPaths[0] || '';
+      // 保留服务端 URL 兜底
+      const resolved = localPaths.map((lp, i) => (lp && (lp.startsWith('http://') || lp.startsWith('https://'))) ? lp : (lp || node.displayImages[i]));
+      nodes[idx].displayImages = resolved;
+      nodes[idx].displayImage = resolved[0] || '';
       this.setData({ nodes, displayNode: nodes[idx] });
     });
   },
@@ -1196,26 +1194,23 @@ Page({
       });
       
       if (driverImages.length) {
-        // 后端提供了图片信息；preview_url 可能是相对路径，需补全域名
+        // 后端提供了图片信息; 始终走 BASE_URL 域名避免 OSS 直链在真机被拦截
         restoredImages = driverImages.map(img => {
-          let url = img.preview_url || '';
-          if (url && url.startsWith('/')) url = BASE_URL + url;
-          return url || `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}`;
+          return img.image_access_key ? `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
         }).filter(Boolean);
       }
-      // 本地缓存叠加（可能有 wxfile:// 路径，同会话更快显示）
+      // 本地缓存兜底: 优先用远端 URL/access_key, 跳过本地临时路径(跨设备无效)
       if (!restoredImages.length) {
-        if (Array.isArray(nodeCache.displayImages) && nodeCache.displayImages.length) {
-          restoredImages = nodeCache.displayImages.slice();
-        } else if (Array.isArray(nodeCache.remoteImageUrls) && nodeCache.remoteImageUrls.length) {
+        if (Array.isArray(nodeCache.remoteImageUrls) && nodeCache.remoteImageUrls.length) {
           restoredImages = nodeCache.remoteImageUrls.slice();
         } else if (Array.isArray(nodeCache.imageAccessKeys) && nodeCache.imageAccessKeys.length) {
           restoredImages = nodeCache.imageAccessKeys.map(k => `${BASE_URL}/logistics_trace/evidence-images/${k}`);
-        } else {
-          const single = nodeCache.displayImage || nodeCache.remoteImageUrl
-            || (nodeCache.image_access_key ? `${BASE_URL}/logistics_trace/evidence-images/${nodeCache.image_access_key}` : '');
-          if (single) restoredImages = [single];
+        } else if (nodeCache.remoteImageUrl) {
+          restoredImages = [nodeCache.remoteImageUrl];
+        } else if (nodeCache.image_access_key) {
+          restoredImages = [`${BASE_URL}/logistics_trace/evidence-images/${nodeCache.image_access_key}`];
         }
+        // 不兜底 nodeCache.displayImages / displayImage, 它们可能是跨设备无效的本地路径
       }
       // 提取 access_keys 用于缓存和凭证显示
       const driverKeys = driverImages.map(img => img.image_access_key).filter(Boolean);
