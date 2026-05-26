@@ -14,8 +14,7 @@ Page({
         list.push({
           key: key,
           name: tenants[key].name,
-          baseUrl: tenants[key].baseUrl,
-          accountCount: Object.keys(tenants[key].accounts).length
+          baseUrl: tenants[key].baseUrl
         });
       }
     }

@@ -5,12 +5,9 @@ const TENANTS = {
     baseUrl: 'https://hq.tianshuchain.cn',
     db: 'tenant_hq',
     accounts: {
-      admin:  { email: 'admin',        password: '95209520', label: '总部管理员' },
-      driver01: { email: 'hq_driver_01', password: '95209520', label: '公共司机 01' },
-      driver02: { email: 'hq_driver_02', password: '95209520', label: '公共司机 02' },
-      driver03: { email: 'hq_driver_03', password: '95209520', label: '公共司机 03' }
+      admin: { email: 'admin', password: '95209520', label: '管理员' }
     },
-    defaultAccount: 'driver01'
+    defaultAccount: 'admin'
   },
   kebi: {
     name: '科比',
@@ -66,7 +63,7 @@ function switchTenant(tenantKey, accountKey) {
 
 function initTenant() {
   var tenantKey = wx.getStorageSync('current_tenant') || 'hq';
-  var accountKey = wx.getStorageSync('current_account') || 'driver01';
+  var accountKey = wx.getStorageSync('current_account') || 'admin';
   switchTenant(tenantKey, accountKey);
 }
 

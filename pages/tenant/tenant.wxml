@@ -10,8 +10,11 @@
       wx:key="key"
       data-key="{{item.key}}"
       bindtap="onSelectTenant">
-      <view class="card-name">{{item.name}}</view>
-      <view class="card-url">{{item.baseUrl}}</view>
+      <view class="card-icon">{{item.name[0]}}</view>
+      <view class="card-info">
+        <view class="card-name">{{item.name}}</view>
+        <view class="card-url">{{item.baseUrl}}</view>
+      </view>
       <view class="card-arrow">→</view>
     </view>
   </view>
