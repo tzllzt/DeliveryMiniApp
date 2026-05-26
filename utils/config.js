@@ -1,5 +1,11 @@
 // 多企业（多租户）配置
 const TENANTS = {
+  current: {
+    name: '当前',
+    baseUrl: 'https://tianshuchain.cn',
+    db: 'odoo_logistics_prod',
+    account: { email: 'feat_admin_0413@example.com', label: '管理员' }
+  },
   hq: {
     name: '总部',
     baseUrl: 'https://hq.tianshuchain.cn',
