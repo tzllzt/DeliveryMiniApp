@@ -1,10 +1,8 @@
 // app.js
 const { ensureCapability } = require('./utils/imageUploader')
-const config = require('./utils/config')
 
 App({
   onLaunch() {
-    config.initTenant();
     // 展示本地存储能力
     const logs = wx.getStorageSync('logs') || []
     logs.unshift(Date.now())

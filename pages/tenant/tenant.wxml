@@ -15,9 +15,27 @@
         <view class="card-name">{{item.name}}</view>
         <view class="card-url">{{item.baseUrl}}</view>
       </view>
+      <view class="card-badge" wx:if="{{item.key === lastTenant}}">上次</view>
       <view class="card-arrow">→</view>
     </view>
   </view>
 
-  <view class="skip-hint" wx:if="{{skipHint}}">{{skipHint}}</view>
+  <!-- 密码弹窗 -->
+  <view class="modal-mask" wx:if="{{showModal}}" catchtap="onCloseModal"></view>
+  <view class="modal" wx:if="{{showModal}}">
+    <view class="modal-title">输入登录密码</view>
+    <view class="modal-tenant">{{selectedName}}</view>
+    <view class="modal-email">账号: {{selectedEmail}}</view>
+    <input class="modal-input"
+      type="password"
+      placeholder="请输入密码"
+      value="{{password}}"
+      focus="{{showModal}}"
+      bindinput="onPasswordInput"
+      bindconfirm="onConfirmLogin"/>
+    <view class="modal-btns">
+      <button class="modal-btn cancel" bindtap="onCloseModal">取消</button>
+      <button class="modal-btn confirm" bindtap="onConfirmLogin">登录</button>
+    </view>
+  </view>
 </view>

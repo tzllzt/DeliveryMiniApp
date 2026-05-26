@@ -4,33 +4,23 @@ const TENANTS = {
     name: '总部',
     baseUrl: 'https://hq.tianshuchain.cn',
     db: 'tenant_hq',
-    accounts: {
-      admin: { email: 'admin', password: '95209520', label: '管理员' }
-    },
-    defaultAccount: 'admin'
+    account: { email: 'admin', label: '管理员' }
   },
   kebi: {
     name: '科比',
     baseUrl: 'http://kebi.tianshuchain.cn',
     db: 'tenant_kebi',
-    accounts: {
-      admin: { email: 'admin', password: '95209520', label: '管理员' }
-    },
-    defaultAccount: 'admin'
+    account: { email: 'admin', label: '管理员' }
   },
   template: {
     name: '模板',
     baseUrl: 'http://template.tianshuchain.cn',
     db: 'tenant_template',
-    accounts: {
-      admin: { email: 'admin', password: '95209520', label: '管理员' }
-    },
-    defaultAccount: 'admin'
+    account: { email: 'admin', label: '管理员' }
   }
 };
 
-// 可变状态 — 所有 require('./config') 的模块共享同一个引用
-const state = {
+var state = {
   BASE_URL: '',
   DB_NAME: '',
   LOGIN_EMAIL: '',
@@ -45,29 +35,19 @@ const state = {
   }
 };
 
-function switchTenant(tenantKey, accountKey) {
+function switchTenant(tenantKey, password) {
   var t = TENANTS[tenantKey];
   if (!t) return false;
-  var a = t.accounts[accountKey || t.defaultAccount];
-  if (!a) return false;
   state.BASE_URL = t.baseUrl;
   state.DB_NAME = t.db;
-  state.LOGIN_EMAIL = a.email;
-  state.LOGIN_PASSWORD = a.password;
-  state.ACCOUNT_LABEL = t.name + ' - ' + a.label;
+  state.LOGIN_EMAIL = t.account.email;
+  state.LOGIN_PASSWORD = password;
+  state.ACCOUNT_LABEL = t.name + ' - ' + t.account.label;
   state.CURRENT_TENANT = tenantKey;
   wx.setStorageSync('current_tenant', tenantKey);
-  wx.setStorageSync('current_account', accountKey || t.defaultAccount);
   return true;
-}
-
-function initTenant() {
-  var tenantKey = wx.getStorageSync('current_tenant') || 'hq';
-  var accountKey = wx.getStorageSync('current_account') || 'admin';
-  switchTenant(tenantKey, accountKey);
 }
 
 module.exports = state;
 module.exports.switchTenant = switchTenant;
-module.exports.initTenant = initTenant;
 module.exports.TENANTS = TENANTS;
