@@ -4,7 +4,7 @@ const TENANTS = {
     name: '当前',
     baseUrl: 'https://tianshuchain.cn',
     db: 'odoo_logistics_prod',
-    account: { email: 'feat_admin_0413@example.com', password: '95209520', label: '管理员' }
+    account: { email: 'feat_admin_0413@example.com', password: 'Temp123456', label: '管理员' }
   },
   hq: {
     name: '总部',
