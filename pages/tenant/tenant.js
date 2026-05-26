@@ -49,18 +49,18 @@ Page({
   },
 
   onConfirmLogin: function () {
-    var that = this;
     var pwd = this.data.password.trim();
     if (!pwd) {
       wx.showToast({ title: '请输入密码', icon: 'none' });
       return;
     }
-    if (config.switchTenant(this.data.selectedTenant, pwd)) {
-      this.setData({ showModal: false });
-      wx.reLaunch({ url: '/pages/role/role' });
-    } else {
-      wx.showToast({ title: '切换失败', icon: 'none' });
+    if (!config.verifyPassword(this.data.selectedTenant, pwd)) {
+      wx.showToast({ title: '密码错误', icon: 'none' });
+      return;
     }
+    config.switchTenant(this.data.selectedTenant, pwd);
+    this.setData({ showModal: false });
+    wx.reLaunch({ url: '/pages/role/role' });
   },
 
   onCloseModal: function () {

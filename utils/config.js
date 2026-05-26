@@ -4,25 +4,25 @@ const TENANTS = {
     name: '当前',
     baseUrl: 'https://tianshuchain.cn',
     db: 'odoo_logistics_prod',
-    account: { email: 'feat_admin_0413@example.com', label: '管理员' }
+    account: { email: 'feat_admin_0413@example.com', password: 'Temp123456', label: '管理员' }
   },
   hq: {
     name: '总部',
     baseUrl: 'https://hq.tianshuchain.cn',
     db: 'tenant_hq',
-    account: { email: 'admin', label: '管理员' }
+    account: { email: 'admin', password: '95209520', label: '管理员' }
   },
   kebi: {
     name: '科比',
     baseUrl: 'http://kebi.tianshuchain.cn',
     db: 'tenant_kebi',
-    account: { email: 'admin', label: '管理员' }
+    account: { email: 'admin', password: '95209520', label: '管理员' }
   },
   template: {
     name: '模板',
     baseUrl: 'http://template.tianshuchain.cn',
     db: 'tenant_template',
-    account: { email: 'admin', label: '管理员' }
+    account: { email: 'admin', password: '95209520', label: '管理员' }
   }
 };
 
@@ -54,6 +54,12 @@ function switchTenant(tenantKey, password) {
   return true;
 }
 
+function verifyPassword(tenantKey, password) {
+  var t = TENANTS[tenantKey];
+  return t && t.account.password === password;
+}
+
 module.exports = state;
 module.exports.switchTenant = switchTenant;
+module.exports.verifyPassword = verifyPassword;
 module.exports.TENANTS = TENANTS;
