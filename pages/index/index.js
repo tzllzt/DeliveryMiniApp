@@ -1,8 +1,8 @@
 // pages/index/index.js
 // ==================== 服务器配置 ====================
-const { BASE_URL, DB_NAME, LOGIN_EMAIL, LOGIN_PASSWORD, ACCOUNT_LABEL } = require('../../utils/config');
+const config = require('../../utils/config');
 const { uploadPhotos, uploadOnePhoto, ensureCapability, _resetCapability } = require('../../utils/imageUploader');
-console.log('[启动] 使用账号：', ACCOUNT_LABEL, '/', LOGIN_EMAIL);
+console.log('[启动] 使用账号：', config.ACCOUNT_LABEL, '/', config.LOGIN_EMAIL);
 
 // 高德地图 POI 搜索（免费 5000 次/天）
 // 申请地址：https://lbs.amap.com → 控制台 → 应用管理 → 创建应用 → 添加 Key → 服务平台选「Web服务」
@@ -338,7 +338,7 @@ Page({
         }));
         
         wx.request({
-            url: `${BASE_URL}/api/mini/logistics/waybills/${waybill_name}/stops`,
+            url: `${config.BASE_URL}/api/mini/logistics/waybills/${waybill_name}/stops`,
             data: {
                 batch_no: result.batchNo || "",
                 driver_name: "",
@@ -375,15 +375,15 @@ Page({
   // ==================== 后端登录 ====================
   _loginOdoo() {
     wx.request({
-      url: `${BASE_URL}/web/session/authenticate`,
+      url: `${config.BASE_URL}/web/session/authenticate`,
       method: 'POST',
       header: { 'Content-Type': 'application/json' },
       data: {
         jsonrpc: '2.0',
         params: {
-          db: DB_NAME,
-          login: LOGIN_EMAIL,
-          password: LOGIN_PASSWORD
+          db: config.DB_NAME,
+          login: config.LOGIN_EMAIL,
+          password: config.LOGIN_PASSWORD
         }
       },
       success: (res) => {
@@ -425,7 +425,7 @@ Page({
   _callKw(model, method, args = [], kwargs = {}) {
     return new Promise((resolve, reject) => {
       wx.request({
-        url: `${BASE_URL}/web/dataset/call_kw/${model}/${method}`,
+        url: `${config.BASE_URL}/web/dataset/call_kw/${model}/${method}`,
         method: 'POST',
         header: this._buildHeader('application/json'),
         data: {
@@ -456,7 +456,7 @@ Page({
   _fetchStopsByWaybill(waybillNo) {
     return new Promise((resolve, reject) => {
       wx.request({
-        url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
+        url: `${config.BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
         method: 'GET',
         header: this._buildHeader(),
         timeout: 10000,
@@ -1028,7 +1028,7 @@ Page({
     });
     wx.showLoading({ title: '正在同步货单...', mask: true });
     wx.request({
-      url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
+      url: `${config.BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
       method: 'GET',
       header: this._buildHeader(),
       timeout: 10000, // 10 秒硬超时，避免无限转圈
@@ -1195,7 +1195,7 @@ Page({
       if (driverImages.length) {
         // 后端提供了图片信息; 始终走 BASE_URL 域名避免 OSS 直链在真机被拦截
         restoredImages = driverImages.map(img => {
-          return img.image_access_key ? `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
+          return img.image_access_key ? `${config.BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
         }).filter(Boolean);
       }
       // 本地缓存兜底: 优先用远端 URL/access_key, 跳过本地临时路径(跨设备无效)
@@ -1203,11 +1203,11 @@ Page({
         if (Array.isArray(nodeCache.remoteImageUrls) && nodeCache.remoteImageUrls.length) {
           restoredImages = nodeCache.remoteImageUrls.slice();
         } else if (Array.isArray(nodeCache.imageAccessKeys) && nodeCache.imageAccessKeys.length) {
-          restoredImages = nodeCache.imageAccessKeys.map(k => `${BASE_URL}/logistics_trace/evidence-images/${k}`);
+          restoredImages = nodeCache.imageAccessKeys.map(k => `${config.BASE_URL}/logistics_trace/evidence-images/${k}`);
         } else if (nodeCache.remoteImageUrl) {
           restoredImages = [nodeCache.remoteImageUrl];
         } else if (nodeCache.image_access_key) {
-          restoredImages = [`${BASE_URL}/logistics_trace/evidence-images/${nodeCache.image_access_key}`];
+          restoredImages = [`${config.BASE_URL}/logistics_trace/evidence-images/${nodeCache.image_access_key}`];
         }
         // 不兜底 nodeCache.displayImages / displayImage, 它们可能是跨设备无效的本地路径
       }
@@ -1581,7 +1581,7 @@ Page({
         // 发起后端同步请求 (上报离开)
         const currentNode = this.data.nodes[idx] || {};
         wx.request({
-          url: `${BASE_URL}/api/mini/logistics/traces`,
+          url: `${config.BASE_URL}/api/mini/logistics/traces`,
           method: 'POST',
           header: this._buildHeader('application/json'),
           data: {
@@ -1634,7 +1634,7 @@ Page({
     
     const arriveNode = this.data.nodes.find(n => n.node_id === this.data.activeNodeId) || {};
     this._getLocationText().then((locationText) => wx.request({
-      url: `${BASE_URL}/api/mini/logistics/traces`,
+      url: `${config.BASE_URL}/api/mini/logistics/traces`,
       method: 'POST',
       header: this._buildHeader('application/json'),
       data: {
@@ -1756,7 +1756,7 @@ Page({
     // 旧数据兼容：单图字段
     const fallback = node.displayImage
       || node.remoteImageUrl
-      || (node.image_access_key && `${BASE_URL}/logistics_trace/evidence-images/${node.image_access_key}`);
+      || (node.image_access_key && `${config.BASE_URL}/logistics_trace/evidence-images/${node.image_access_key}`);
     return fallback ? [fallback] : [];
   },
 
@@ -1821,7 +1821,7 @@ Page({
         try {
           const res1 = await new Promise((resolve) => {
             wx.request({
-              url: `${BASE_URL}/api/mini/logistics/traces`,
+              url: `${config.BASE_URL}/api/mini/logistics/traces`,
               method: 'POST',
               header: this._buildHeader('application/json'),
               data: {
@@ -1896,7 +1896,7 @@ Page({
 
         // 调用后端删除旧签收证据
         wx.request({
-          url: `${BASE_URL}/api/mini/logistics/waybills/${this._currentBizWaybillNo(node)}/stops/${node.stop_seq}/evidences`,
+          url: `${config.BASE_URL}/api/mini/logistics/waybills/${this._currentBizWaybillNo(node)}/stops/${node.stop_seq}/evidences`,
           method: 'DELETE',
           header: this._buildHeader('application/json'),
           success: (res) => {
@@ -1957,7 +1957,7 @@ Page({
     const locals = Array.isArray(localPaths) ? localPaths : [localPaths].filter(Boolean);
 
     // 展示策略：优先本地 wxfile 路径（同会话 100% 可渲染），其次远程 preview_url，再次凭证号拼 URL
-    const displayImages = locals.map((p, i) => p || previews[i] || (keys[i] ? `${BASE_URL}/logistics_trace/evidence-images/${keys[i]}` : ''))
+    const displayImages = locals.map((p, i) => p || previews[i] || (keys[i] ? `${config.BASE_URL}/logistics_trace/evidence-images/${keys[i]}` : ''))
                                 .filter(Boolean);
 
     currentNodes[currentIndex].status = 'COMPLETED';
@@ -2060,7 +2060,7 @@ Page({
 
         // 向后端上报回仓留痕
         wx.request({
-          url: `${BASE_URL}/api/mini/logistics/traces`,
+          url: `${config.BASE_URL}/api/mini/logistics/traces`,
           method: 'POST',
           header: this._buildHeader('application/json'),
           data: reqData,

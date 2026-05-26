@@ -1,5 +1,6 @@
 {
   "pages": [
+    "pages/tenant/tenant",
     "pages/role/role",
     "pages/index/index",
     "pages/warehouse/warehouse",

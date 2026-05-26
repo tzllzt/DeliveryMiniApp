@@ -1,63 +1,76 @@
-// 全局环境配置：切换生产/测试只改这里一处
-const ENV = {
-  CURRENT: 'prod1',
-
-  prod1: {
-    BASE_URL: 'https://tianshuchain.cn',
-    LABEL: '生产1（Odoo18 稳定版，客户实际在用）'
+// 多企业（多租户）配置
+const TENANTS = {
+  hq: {
+    name: '总部',
+    baseUrl: 'https://hq.tianshuchain.cn',
+    db: 'tenant_hq',
+    accounts: {
+      admin:  { email: 'admin',        password: '95209520', label: '总部管理员' },
+      driver01: { email: 'hq_driver_01', password: '95209520', label: '公共司机 01' },
+      driver02: { email: 'hq_driver_02', password: '95209520', label: '公共司机 02' },
+      driver03: { email: 'hq_driver_03', password: '95209520', label: '公共司机 03' }
+    },
+    defaultAccount: 'driver01'
   },
-  test3: {
-    BASE_URL: 'http://192.168.0.17:19069',
-    LABEL: '测试3（Odoo19 联调环境）'
+  kebi: {
+    name: '科比',
+    baseUrl: 'http://kebi.tianshuchain.cn',
+    db: 'tenant_kebi',
+    accounts: {
+      admin: { email: 'admin', password: '95209520', label: '管理员' }
+    },
+    defaultAccount: 'admin'
+  },
+  template: {
+    name: '模板',
+    baseUrl: 'http://template.tianshuchain.cn',
+    db: 'tenant_template',
+    accounts: {
+      admin: { email: 'admin', password: '95209520', label: '管理员' }
+    },
+    defaultAccount: 'admin'
   }
 };
 
-const cfg = ENV[ENV.CURRENT];
-
-// 登录账号配置：
-//   normal           - 默认正常账号
-//   image_accel_test - 图片加速灰度测试账号，capability 返回 cloud_direct_upload
-//   image_oldpath_test - 老链路专用测试账号，capability 返回 multipart_to_odoo
-const ACCOUNT = {
-  CURRENT: 'image_accel_test',
-
-
-  normal: {
-    EMAIL: 'feat_admin_0413@example.com',
-    PASSWORD: 'Temp123456',
-    LABEL: '正常账号'
-  },
-  image_accel_test: {
-    EMAIL: 'image_accel_tester_20260429@example.com',
-    PASSWORD: 'ImgAccelSSBH6NEuKkkQ!',
-    LABEL: '图片加速灰度测试账号 (user_id=17)'
-  },
-  image_oldpath_test: {
-    EMAIL: 'image_oldpath_tester_20260429@example.com',
-    PASSWORD: 'OldPathgY9y6eQykkOVRj!',
-    LABEL: '老链路 multipart 测试账号'
+// 可变状态 — 所有 require('./config') 的模块共享同一个引用
+const state = {
+  BASE_URL: '',
+  DB_NAME: '',
+  LOGIN_EMAIL: '',
+  LOGIN_PASSWORD: '',
+  ACCOUNT_LABEL: '',
+  CURRENT_TENANT: null,
+  DEFAULT_CAPABILITY: {
+    image_accel_enabled: false,
+    upload_mode: 'multipart_to_odoo',
+    max_upload_bytes: 10 * 1024 * 1024,
+    accept_mime_types: ['image/jpeg', 'image/png', 'image/webp', 'image/bmp']
   }
 };
 
-const acc = ACCOUNT[ACCOUNT.CURRENT];
+function switchTenant(tenantKey, accountKey) {
+  var t = TENANTS[tenantKey];
+  if (!t) return false;
+  var a = t.accounts[accountKey || t.defaultAccount];
+  if (!a) return false;
+  state.BASE_URL = t.baseUrl;
+  state.DB_NAME = t.db;
+  state.LOGIN_EMAIL = a.email;
+  state.LOGIN_PASSWORD = a.password;
+  state.ACCOUNT_LABEL = t.name + ' - ' + a.label;
+  state.CURRENT_TENANT = tenantKey;
+  wx.setStorageSync('current_tenant', tenantKey);
+  wx.setStorageSync('current_account', accountKey || t.defaultAccount);
+  return true;
+}
 
-const DB_NAME = 'odoo_logistics_prod';
+function initTenant() {
+  var tenantKey = wx.getStorageSync('current_tenant') || 'hq';
+  var accountKey = wx.getStorageSync('current_account') || 'driver01';
+  switchTenant(tenantKey, accountKey);
+}
 
-const DEFAULT_CAPABILITY = {
-  image_accel_enabled: false,
-  upload_mode: 'multipart_to_odoo',
-  max_upload_bytes: 10 * 1024 * 1024,
-  accept_mime_types: ['image/jpeg', 'image/png', 'image/webp', 'image/bmp']
-};
-
-module.exports = {
-  BASE_URL: cfg.BASE_URL,
-  ENV_LABEL: cfg.LABEL,
-  ENV_NAME: ENV.CURRENT,
-  DB_NAME,
-  LOGIN_EMAIL: acc.EMAIL,
-  LOGIN_PASSWORD: acc.PASSWORD,
-  ACCOUNT_LABEL: acc.LABEL,
-  ACCOUNT_NAME: ACCOUNT.CURRENT,
-  DEFAULT_CAPABILITY
-};
+module.exports = state;
+module.exports.switchTenant = switchTenant;
+module.exports.initTenant = initTenant;
+module.exports.TENANTS = TENANTS;

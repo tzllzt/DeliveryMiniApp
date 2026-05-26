@@ -1,0 +1,20 @@
+<view class="page">
+  <view class="header">
+    <view class="logo">齐速达智链</view>
+    <view class="subtitle">选择企业登录</view>
+  </view>
+
+  <view class="list">
+    <view class="card"
+      wx:for="{{tenants}}"
+      wx:key="key"
+      data-key="{{item.key}}"
+      bindtap="onSelectTenant">
+      <view class="card-name">{{item.name}}</view>
+      <view class="card-url">{{item.baseUrl}}</view>
+      <view class="card-arrow">→</view>
+    </view>
+  </view>
+
+  <view class="skip-hint" wx:if="{{skipHint}}">{{skipHint}}</view>
+</view>

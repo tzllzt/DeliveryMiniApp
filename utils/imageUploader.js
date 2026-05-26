@@ -2,7 +2,7 @@
 // - 当前生产：multipart_to_odoo（create-evidence + multipart upload）
 // - 未来加速：cloud_direct_upload（init-upload + 云直传 + complete-upload）
 // 切换由后端 capability 接口决定，前端代码不动。
-const { BASE_URL, DEFAULT_CAPABILITY } = require('./config');
+const config = require('./config');
 
 let _capability = null;
 let _capabilityFetching = null;
@@ -13,22 +13,22 @@ function ensureCapability(getHeader) {
 
   _capabilityFetching = new Promise((resolve) => {
     wx.request({
-      url: `${BASE_URL}/api/mini/logistics/images/capability`,
+      url: `${config.BASE_URL}/api/mini/logistics/images/capability`,
       method: 'GET',
       header: typeof getHeader === 'function' ? getHeader() : { 'Content-Type': 'application/json' },
       timeout: 3000,
       success: (res) => {
         if (res && res.statusCode === 200 && res.data && res.data.ok && res.data.data) {
-          _capability = Object.assign({}, DEFAULT_CAPABILITY, res.data.data);
+          _capability = Object.assign({}, config.DEFAULT_CAPABILITY, res.data.data);
           console.log('[capability] 后端返回:', _capability);
         } else {
-          _capability = DEFAULT_CAPABILITY;
+          _capability = config.DEFAULT_CAPABILITY;
           console.warn('[capability] 后端响应异常，兜底走默认:', _capability, res && res.statusCode);
         }
         resolve(_capability);
       },
       fail: (err) => {
-        _capability = DEFAULT_CAPABILITY;
+        _capability = config.DEFAULT_CAPABILITY;
         console.warn('[capability] 请求失败，兜底走默认:', _capability, err && err.errMsg);
         resolve(_capability);
       }
@@ -70,7 +70,7 @@ function uploadOnePhoto({ traceEventId, filePath, getHeader, uploadRole }) {
 function _uploadViaMultipart({ traceEventId, filePath, getHeader, uploadRole }) {
   return new Promise((resolve, reject) => {
     wx.request({
-      url: `${BASE_URL}/api/mini/logistics/evidences`,
+      url: `${config.BASE_URL}/api/mini/logistics/evidences`,
       method: 'POST',
       header: getHeader('application/json'),
       data: { 
@@ -85,7 +85,7 @@ function _uploadViaMultipart({ traceEventId, filePath, getHeader, uploadRole }) 
         }
         const evidenceId = b2.data.evidence_id;
         wx.uploadFile({
-          url: `${BASE_URL}/api/mini/logistics/evidences/${evidenceId}/images`,
+          url: `${config.BASE_URL}/api/mini/logistics/evidences/${evidenceId}/images`,
           filePath,
           name: 'file',
           header: getHeader(),
@@ -102,7 +102,7 @@ function _uploadViaMultipart({ traceEventId, filePath, getHeader, uploadRole }) 
               // 进一步获取转正后的永久预览 URL
               return new Promise((resolve2) => {
                 wx.request({
-                  url: `${BASE_URL}/api/mini/logistics/images/${accessKey}/preview-url`,
+                  url: `${config.BASE_URL}/api/mini/logistics/images/${accessKey}/preview-url`,
                   method: 'GET',
                   header: getHeader('application/json'),
                   success: (res4) => {
@@ -166,7 +166,7 @@ function _uploadViaCloud({ traceEventId, filePath, getHeader, cap, uploadRole })
 
     return new Promise((resolve, reject) => {
       wx.request({
-        url: `${BASE_URL}/api/mini/logistics/images/init-upload`,
+        url: `${config.BASE_URL}/api/mini/logistics/images/init-upload`,
         method: 'POST',
         header: getHeader('application/json'),
         data: {
@@ -218,7 +218,7 @@ function _uploadViaCloud({ traceEventId, filePath, getHeader, cap, uploadRole })
     // Step 5: preview-url（拿展示 URL；后端按 selected_storage 返回 cloud 或 local 地址）
     return new Promise((resolve, reject) => {
       wx.request({
-        url: `${BASE_URL}/api/mini/logistics/images/${accessKey}/preview-url`,
+        url: `${config.BASE_URL}/api/mini/logistics/images/${accessKey}/preview-url`,
         method: 'GET',
         header: getHeader('application/json'),
         success: (res) => {
@@ -245,7 +245,7 @@ function _uploadViaCloud({ traceEventId, filePath, getHeader, cap, uploadRole })
 function _completeUploadWithRetry(accessKey, getHeader, attempt = 1) {
   return new Promise((resolve, reject) => {
     wx.request({
-      url: `${BASE_URL}/api/mini/logistics/images/complete-upload`,
+      url: `${config.BASE_URL}/api/mini/logistics/images/complete-upload`,
       method: 'POST',
       header: getHeader('application/json'),
       data: { image_access_key: accessKey },

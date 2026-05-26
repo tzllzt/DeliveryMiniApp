@@ -1,5 +1,5 @@
 // pages/warehouse/warehouse.js
-const { BASE_URL, DB_NAME, LOGIN_EMAIL, LOGIN_PASSWORD } = require('../../utils/config');
+const config = require('../../utils/config');
 const { uploadPhotos, uploadOnePhoto, ensureCapability, _resetCapability } = require('../../utils/imageUploader');
 
 Page({
@@ -56,12 +56,12 @@ Page({
   // ==================== 登录 ====================
   _loginOdoo() {
     wx.request({
-      url: `${BASE_URL}/web/session/authenticate`,
+      url: `${config.BASE_URL}/web/session/authenticate`,
       method: 'POST',
       header: { 'Content-Type': 'application/json' },
       data: {
         jsonrpc: '2.0',
-        params: { db: DB_NAME, login: LOGIN_EMAIL, password: LOGIN_PASSWORD }
+        params: { db: config.DB_NAME, login: config.LOGIN_EMAIL, password: config.LOGIN_PASSWORD }
       },
       success: (res) => {
         const cookies = res.header['Set-Cookie'] || res.header['set-cookie'] || '';
@@ -96,7 +96,7 @@ Page({
   _callKw(model, method, args = [], kwargs = {}) {
     return new Promise((resolve, reject) => {
       wx.request({
-        url: `${BASE_URL}/web/dataset/call_kw/${model}/${method}`,
+        url: `${config.BASE_URL}/web/dataset/call_kw/${model}/${method}`,
         method: 'POST',
         header: this._buildHeader('application/json'),
         data: {
@@ -123,7 +123,7 @@ Page({
   _fetchStopsByWaybill(waybillNo) {
     return new Promise((resolve, reject) => {
       wx.request({
-        url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops`,
+        url: `${config.BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops`,
         method: 'GET',
         header: this._buildHeader(),
         timeout: 10000,
@@ -303,7 +303,7 @@ Page({
       }
       // 始终走 BASE_URL 域名, 避免 OSS 直链在真机被拦截
       let displayImages = warehouseImgs.map(img => {
-        return img.image_access_key ? `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
+        return img.image_access_key ? `${config.BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
       }).filter(Boolean);
       return {
         ...s,
@@ -378,7 +378,7 @@ Page({
 
     wx.showLoading({ title: '正在同步货单...', mask: true });
     wx.request({
-      url: `${BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
+      url: `${config.BASE_URL}/api/mini/logistics/waybills/${waybillNo}/stops?_t=${Date.now()}`,
       method: 'GET',
       header: this._buildHeader(),
       success: (res) => {
@@ -419,7 +419,7 @@ Page({
             }
             // 始终走 BASE_URL 域名, 避免 OSS 直链在真机被拦截
             let displayImages = warehouseImgs.map(img => {
-              return img.image_access_key ? `${BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
+              return img.image_access_key ? `${config.BASE_URL}/logistics_trace/evidence-images/${img.image_access_key}` : '';
             }).filter(Boolean);
 
             return {
@@ -742,7 +742,7 @@ Page({
     };
     console.log('[Step1 POST /traces] req:', traceBody);
     wx.request({
-      url: `${BASE_URL}/api/mini/logistics/traces`,
+      url: `${config.BASE_URL}/api/mini/logistics/traces`,
       method: 'POST',
       header: this._buildHeader('application/json'),
       // 显式字符串化，绕过 wx.request 在 application/json 下的自动序列化差异
@@ -851,7 +851,7 @@ Page({
         wx.showLoading({ title: '清除旧记录...', mask: true });
 
         wx.request({
-          url: `${BASE_URL}/api/mini/logistics/waybills/${this._currentBizWaybillNo(node)}/stops/${node.stop_seq}/evidences`,
+          url: `${config.BASE_URL}/api/mini/logistics/waybills/${this._currentBizWaybillNo(node)}/stops/${node.stop_seq}/evidences`,
           method: 'DELETE',
           header: this._buildHeader('application/json'),
           success: (delRes) => {
@@ -959,7 +959,7 @@ Page({
         const batchNo = (bizWaybillNo && bizWaybillNo.startsWith('LC')) ? bizWaybillNo : (this.data.isBatchRoute ? this.data.waybill_no : '');
 
         wx.request({
-          url: `${BASE_URL}/api/mini/logistics/traces`,
+          url: `${config.BASE_URL}/api/mini/logistics/traces`,
           method: 'POST',
           header: this._buildHeader('application/json'),
           data: JSON.stringify({
@@ -974,7 +974,7 @@ Page({
             if (!b1 || !b1.ok) { this._departFail(oldIsDeparted, oldDepartInfo); return; }
 
             wx.request({
-              url: `${BASE_URL}/api/mini/logistics/evidences`,
+              url: `${config.BASE_URL}/api/mini/logistics/evidences`,
               method: 'POST',
               header: this._buildHeader('application/json'),
               data: JSON.stringify({ trace_id: b1.data.trace_event_id, evidence_type: 'image' }),
